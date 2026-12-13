@@ -22,3 +22,7 @@ local.properties
 
 # Android 参考实现（独立仓库 fanyantao4110/harmony-watch-assistant）
 /harmony-watch-assistant-main/
+
+# 交接/过程性文档只留在本地，不进仓库；根目录 MD 里只保留 README
+/*.md
+!/README.md

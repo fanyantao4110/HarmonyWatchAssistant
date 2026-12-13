@@ -9,7 +9,7 @@ Android 项目 [`fanyantao4110/harmony-watch-assistant`](https://github.com/fany
 - **实测状态**：华为 nova 15 Ultra + HUAWEI WATCH FIT 2 上跑通「蓝牙连接 → 鉴权 → 应用列表 → 在线签名 → 一键安装」，手表侧安装状态回到 `102`（已安装）。
 
 > 签名链路是本项目最硬的部分：HAP 的 signed.bin 容器、CMS 签名、Profile 绑定任一处差一个字节，
-> 手表都会「收完 1MB 然后静默不装」。踩坑记录见 [NEXT_AI_HANDOFF.md](NEXT_AI_HANDOFF.md)。
+> 手表都会「收完 1MB 然后静默不装」。踩坑记录见本文「五、手表协议实现要点 · 7. 签名」。
 
 ---
 
