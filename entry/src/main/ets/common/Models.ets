@@ -1,0 +1,177 @@
+import { C } from './Const';
+
+export class Pkg {
+  dev: string = '';
+  ver: string = '';
+  size: string = '';
+  file: string = '';
+
+  label(): string {
+    return C.devName(this.dev) + ' · v' + this.ver + (this.size.length > 0 ? ' · ' + this.size : '');
+  }
+
+  url(): string {
+    return C.PKG_BASE + this.file;
+  }
+}
+
+export class AppItem {
+  id: number = 0;
+  name: string = '';
+  icon: string = '';
+  shots: string[] = [];
+  desc: string = '';
+  dev: string[] = [];
+  ver: string = '';
+  size: string = '';
+  cat: string = '';
+  devName: string = '';
+  dl: number = 0;
+  rating: number = 0;
+  up: string = '';
+  pkgs: Pkg[] = [];
+
+  downloadable(): boolean {
+    return this.pkgs.length > 0;
+  }
+
+  subText(): string {
+    let sb = '';
+    if (this.ver.length > 0) {
+      sb += 'v' + this.ver;
+    }
+    if (this.size.length > 0) {
+      if (sb.length > 0) {
+        sb += ' · ';
+      }
+      sb += this.size;
+    }
+    if (this.devName.length > 0) {
+      if (sb.length > 0) {
+        sb += ' · ';
+      }
+      sb += this.devName;
+    }
+    return sb;
+  }
+
+  adaptLine(): string {
+    let sb = '适配 ';
+    if (this.dev.length === 0) {
+      return sb + '-';
+    }
+    for (let i = 0; i < this.dev.length && i < 6; i++) {
+      if (i > 0) {
+        sb += '/';
+      }
+      sb += this.dev[i];
+    }
+    if (this.dev.length > 6) {
+      sb += '/...';
+    }
+    return sb;
+  }
+
+  haveDevs(): string[] {
+    const r: string[] = [];
+    for (const p of this.pkgs) {
+      if (!r.includes(p.dev)) {
+        r.push(p.dev);
+      }
+    }
+    return r;
+  }
+
+  wantedDevs(): string[] {
+    const have = this.haveDevs();
+    const r: string[] = [];
+    for (const d of this.dev) {
+      if (!have.includes(d)) {
+        r.push(d);
+      }
+    }
+    return r;
+  }
+
+  match(kw: string): boolean {
+    if (kw.length === 0) {
+      return true;
+    }
+    const k = kw.toLowerCase();
+    const all = (this.name + ' ' + this.desc + ' ' + this.devName + ' ' + this.ver + ' ' + C.catName(this.cat)).toLowerCase();
+    return all.includes(k);
+  }
+}
+
+export class StoreData {
+  apps: AppItem[] = [];
+
+  byId(id: number): AppItem | undefined {
+    for (const a of this.apps) {
+      if (a.id === id) {
+        return a;
+      }
+    }
+    return undefined;
+  }
+
+  downloadable(): AppItem[] {
+    const r: AppItem[] = [];
+    for (const a of this.apps) {
+      if (a.downloadable()) {
+        r.push(a);
+      }
+    }
+    return r;
+  }
+}
+
+/** 手表上已安装的应用 / 表盘 */
+export class WatchItem {
+  type: number = 1; // 1=应用 2=表盘
+  identifier: string = '';
+  title: string = '';
+  version: string = '';
+  details: string = '';
+  status: string = '';
+  current: boolean = false;
+  preset: boolean = false;
+  rawType: number = 0;
+  expandType: number = 0;
+
+  subOf(): string {
+    let s = 'v' + this.version;
+    if (this.details.length > 0) {
+      s += ' · ' + this.details;
+    }
+    return s;
+  }
+
+  badge(): string {
+    if (this.type === 2) {
+      return this.current ? '当前' : (this.status.length > 0 ? this.status : '表盘');
+    }
+    return this.status.length > 0 ? this.status : '已安装';
+  }
+}
+
+export class DeviceRecord {
+  mac: string = '';
+  name: string = 'HUAWEI Watch';
+  udid: string = '';
+  inAgc: boolean = false;
+}
+
+export class ScanRow {
+  name: string = '';
+  addr: string = '';
+  rssi: number = 0;
+  bond: number = 10;
+
+  constructor(name: string, addr: string, rssi: number, bond: number) {
+    this.name = name;
+    this.addr = addr;
+    this.rssi = rssi;
+    this.bond = bond;
+  }
+}

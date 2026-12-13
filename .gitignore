@@ -1,0 +1,24 @@
+# 构建产物
+/build/
+/entry/build/
+/entry/.preview/
+/.hvigor/
+/.idea/
+oh_modules/
+node_modules/
+*.hap
+*.hsp
+*.app
+local.properties
+
+# 调试 / 本地工具目录
+.workbuddy/
+.hvigor/
+.cxx/
+*.log
+
+# 保留示例签名材料（与 Android 版一致，仓库内已有）
+# entry/src/main/resources/rawfile/wl_key.pem
+
+# Android 参考实现（独立仓库 fanyantao4110/harmony-watch-assistant）
+/harmony-watch-assistant-main/

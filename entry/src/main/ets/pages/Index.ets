@@ -1,0 +1,134 @@
+import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
+import { common } from '@kit.AbilityKit';
+import { Theme } from '../common/Theme';
+import { K } from '../common/Const';
+import { StoreTab } from './tabs/StoreTab';
+import { DeviceTab } from './tabs/DeviceTab';
+import { MeTab } from './tabs/MeTab';
+import { DetailPage } from './DetailPage';
+import { AppManagerPage } from './AppManagerPage';
+import { PairPage } from './PairPage';
+import { DevicesPage } from './DevicesPage';
+import { HuaweiIdPage } from './HuaweiIdPage';
+import { DiagPage } from './DiagPage';
+import { InstallCheckPage } from './InstallCheckPage';
+import { DevEcoLoginPage } from './DevEcoLoginPage';
+import { WatchLink } from '../service/WatchLink';
+import { Store } from '../service/Store';
+import { L } from '../common/Log';
+
+@Entry
+@Component
+struct Index {
+  @Provide('navStack') stack: NavPathStack = new NavPathStack();
+  @StorageLink('dark') dark: boolean = false;
+  @State selected: number = 0;
+  private tabs: HdsTabsController = new HdsTabsController();
+
+  aboutToAppear(): void {
+    Theme.apply(getContext(this));
+    // 打开应用就自动连手表：不必再进「设备」页点连接。
+    // 设备页里那段重连只在它的 aboutToAppear 里跑，而 HdsTabs 的 TabContent
+    // 是懒加载的，停在「应用」tab 时根本不会执行，所以提到这里。
+    setTimeout(() => {
+      Index.autoConnect(getContext(this) as common.Context);
+    }, 300);
+  }
+
+  /** 启动即连上次用过的手表（有已配对设备才连） */
+  private static async autoConnect(ctx: common.Context): Promise<void> {
+    try {
+      const last = Store.lastDevice();
+      if (last.length === 0) {
+        L.i('autoConnect: 没有历史设备，跳过');
+        return;
+      }
+      const link = WatchLink.I;
+      if (link.connecting || (link.connected && link.ready)) {
+        return;
+      }
+      link.init(ctx);
+      const name = Store.knownName(last).length > 0 ? Store.knownName(last) : Store.lastDeviceName();
+      L.i('autoConnect: ' + name + ' ' + last);
+      Store.setLastDevice(last, name);
+      const ok = await link.connect(last, name);
+      L.i('autoConnect result=' + ok + (ok ? '' : (' err=' + link.lastError)));
+    } catch (e) {
+      L.w('autoConnect fail: ' + (e as Error).message);
+    }
+  }
+
+  /** 官方 BottomTabBarStyle：SVG 图标可按选中态着色 */
+  private bar(icon: Resource, text: string): BottomTabBarStyle {
+    const on: string = Theme.blue();
+    const off: string = Theme.isDark() ? '#8C8C8C' : '#7A7E86';
+    return new BottomTabBarStyle(icon, text)
+      .iconStyle({ selectedColor: on, unselectedColor: off })
+      .labelStyle({ font: { size: 10, weight: FontWeight.Medium }, selectedColor: on, unselectedColor: off });
+  }
+
+  @Builder
+  pageMap(name: string, param: Object) {
+    if (name === 'detail') {
+      DetailPage({ appId: param as number })
+    } else if (name === 'apps') {
+      AppManagerPage({ addr: (param as string[])[0], type: Number((param as string[])[1]) })
+    } else if (name === 'pair') {
+      PairPage()
+    } else if (name === 'devices') {
+      DevicesPage()
+    } else if (name === 'huaweiId') {
+      HuaweiIdPage()
+    } else if (name === 'diag') {
+      DiagPage()
+    } else if (name === 'installCheck') {
+      InstallCheckPage()
+    } else if (name === 'devEco') {
+      DevEcoLoginPage()
+    }
+  }
+
+  build() {
+    Navigation(this.stack) {
+      HdsTabs({ controller: this.tabs }) {
+        TabContent() {
+          StoreTab()
+        }
+        .tabBar(this.bar($r('app.media.ic_tab_store'), '应用'))
+
+        TabContent() {
+          DeviceTab()
+        }
+        .tabBar(this.bar($r('app.media.ic_tab_device'), '设备'))
+
+        TabContent() {
+          MeTab()
+        }
+        .tabBar(this.bar($r('app.media.ic_tab_me'), '我的'))
+      }
+      .barOverlap(true)
+      .vertical(false)
+      .barPosition(BarPosition.End)
+      .barFloatingStyle({
+        barBottomMargin: 14,
+        barSideMargin: 20,
+        systemMaterialEffect: {
+          materialType: hdsMaterial.MaterialType.ADAPTIVE,
+          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+        }
+      })
+      .onChange((index: number) => {
+        this.selected = index;
+      })
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    }
+    .navDestination(this.pageMap)
+    .hideTitleBar(true)
+    .mode(NavigationMode.Stack)
+    .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+}

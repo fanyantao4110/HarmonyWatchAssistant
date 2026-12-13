@@ -1,0 +1,9 @@
+{
+  "string": [
+    { "name": "app_name", "value": "鸿蒙手表助手" },
+    { "name": "module_desc", "value": "鸿蒙手表助手" },
+    { "name": "ability_desc", "value": "鸿蒙手表助手" },
+    { "name": "perm_bt_reason", "value": "用于扫描并连接你的华为/鸿蒙手表" },
+    { "name": "perm_loc_reason", "value": "BLE 扫描在部分设备上需要位置权限" }
+  ]
+}

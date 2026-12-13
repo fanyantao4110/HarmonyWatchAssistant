@@ -1,0 +1,19 @@
+{
+  "color": [
+    { "name": "bg", "value": "#F2F2F7" },
+    { "name": "bg_night", "value": "#000000" },
+    { "name": "card", "value": "#FFFFFF" },
+    { "name": "card_night", "value": "#1C1C1E" },
+    { "name": "tx", "value": "#000000" },
+    { "name": "tx_night", "value": "#FFFFFF" },
+    { "name": "tx2", "value": "#8E8E93" },
+    { "name": "line", "value": "#E5E5EA" },
+    { "name": "line_night", "value": "#2C2C2E" },
+    { "name": "blue", "value": "#007AFF" },
+    { "name": "blue_night", "value": "#0A84FF" },
+    { "name": "orange", "value": "#FF9500" },
+    { "name": "orange_night", "value": "#FF9F0A" },
+    { "name": "seg", "value": "#E9E9EE" },
+    { "name": "seg_night", "value": "#2C2C2E" }
+  ]
+}

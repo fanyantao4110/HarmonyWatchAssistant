@@ -1,0 +1,293 @@
+# 鸿蒙手表助手（HarmonyOS 版）
+
+Android 项目 [`fanyantao4110/harmony-watch-assistant`](https://github.com/fanyantao4110/harmony-watch-assistant) 的鸿蒙原生移植版。
+功能与界面按 Android 版 1:1 复刻，底层手表协议、签名链路、AGC 接口全部用 ArkTS 重写，不使用任何 Android 桥接。
+
+- **Bundle Name**：`com.wlaz.harmonywatch`
+- **SDK**：HarmonyOS 6 / API 26（`compatibleSdkVersion: "26.0.0"`，`runtimeOS: HarmonyOS`）
+- **模型**：Stage 模型，ArkTS / ArkUI 声明式 UI
+- **实测状态**：华为 nova 15 Ultra + HUAWEI WATCH FIT 2 上跑通「蓝牙连接 → 鉴权 → 应用列表 → 在线签名 → 一键安装」，手表侧安装状态回到 `102`（已安装）。
+
+> 签名链路是本项目最硬的部分：HAP 的 signed.bin 容器、CMS 签名、Profile 绑定任一处差一个字节，
+> 手表都会「收完 1MB 然后静默不装」。踩坑记录见 [NEXT_AI_HANDOFF.md](NEXT_AI_HANDOFF.md)。
+
+---
+
+## 一、构建
+
+### 1. 环境
+
+已用华为命令行工具 `commandline-tools-linux-x64-26.0.1.450` 验证通过（内置 hvigor 6.26.22、ohpm、SDK、JDK 21、Node）。
+
+```bash
+# 解压后目录结构应为：
+# command-line-tools/{bin,sdk,tool,node,...}
+export DEVECO_SDK_HOME=/path/to/commandline-tools/sdk
+```
+
+### 2. 命令行构建
+
+```bash
+cd HarmonyWatchAssistant
+DEVECO_SDK_HOME=/path/to/commandline-tools/sdk \
+  /path/to/commandline-tools/bin/hvigorw assembleHap \
+  --mode module -p product=default --no-daemon
+```
+
+产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`
+
+### 3. 签名
+
+`build-profile.json5` 的 `signingConfigs` 为空，因此输出的是 **unsigned HAP**。
+用 DevEco Studio 打开工程后：
+
+1. `File → Project Structure → Signing Configs`，勾选 `Automatically generate signature`（需登录华为开发者账号）；
+2. 或手动填入 `.p12` / `.cer` / `.p7b` 后重新 `assembleHap`。
+
+> 说明：本项目内部还有一套"手表专用 HAP 重签名"链路（见下），它与"给应用本身签名以便安装到手机"是两件事，互不影响。
+
+### 4. DevEco Studio
+
+直接 `Open` 本目录即可，工程未使用任何三方 ohpm 依赖，无需 `ohpm install`。
+
+---
+
+## 二、目录结构
+
+```
+HarmonyWatchAssistant/
+├── AppScope/
+│   ├── app.json5                       # bundleName / 版本 / 图标
+│   └── resources/base/media/app_icon.png
+├── build-profile.json5                 # API 26、product default
+├── hvigorfile.ts
+├── oh-package.json5
+└── entry/
+    ├── build-profile.json5
+    ├── hvigorfile.ts
+    ├── oh-package.json5
+    └── src/main/
+        ├── module.json5                # 权限、EntryAbility、首页
+        ├── ets/
+        │   ├── entryability/EntryAbility.ets
+        │   ├── common/
+        │   │   ├── Const.ets           # 站点/接口/设备与分类映射/色板
+        │   │   ├── Models.ets          # AppItem / Pkg / WatchItem / DeviceRecord / ScanRow
+        │   │   ├── Theme.ets           # 跟随系统 / 白天 / 夜晚
+        │   │   └── Util.ets            # 字节/十六进制/大小/缓冲转换
+        │   ├── service/
+        │   │   ├── Protocol.ets        # 0x5A 帧、CRC16、TLV、varint、分帧
+        │   │   ├── Crypto.ets          # SHA256/HMAC/HKDF/AES-GCM/AES-CBC/PBKDF2/ECDSA
+        │   │   ├── HiAuth.ets          # HiChain 四步 + Lite 摘要 + PIN 解密
+        │   │   ├── WatchLink.ets       # 连接、鉴权、配对收尾、列表、安装、表盘替换
+        │   │   ├── WatchfaceReplace.ets# 替换法状态机
+        │   │   ├── HapInspector.ets    # .hwt 解包、app.bin 识别、表盘载荷提取
+        │   │   ├── HapSigner.ets       # 华为 HAP 容器 + CMS 签名 + 手写 ZIP
+        │   │   ├── Der.ets / P7b.ets   # DER 编解码、p7b 解析
+        │   │   ├── Agc.ets             # AGC OpenAPI（应用/证书/设备/Profile）
+        │   │   ├── Installer.ets       # 下载→申请 Profile→签名→推送
+        │   │   ├── Net.ets / Repo.ets  # HTTP、应用库目录与包列表（带本地缓存）
+        │   │   └── Store.ets           # preferences：凭据/设备/账号/PIN/密钥
+        │   ├── view/Dialogs.ets        # 账号、通用输入、PIN、进度遮罩、Chip
+        │   └── pages/
+        │       ├── Index.ets           # 官方 HdsTabs + Navigation
+        │       ├── tabs/StoreTab.ets   # 应用库（可下载 / 悬赏）
+        │       ├── tabs/DeviceTab.ets  # 我的手表
+        │       ├── tabs/MeTab.ets      # 我的
+        │       ├── DetailPage.ets      # 应用详情
+        │       ├── AppManagerPage.ets  # 已安装应用 / 表盘管理
+        │       ├── PairPage.ets        # 搜索并配对
+        │       ├── DevicesPage.ets     # 设备记录 + AGC 同步
+        │       ├── HuaweiIdPage.ets    # WebView 抓华为账号 ID
+        │       ├── DevEcoLoginPage.ets # DevEco 账号登录（取 token/uid/teamId）
+        │       ├── DiagPage.ets        # 运行时诊断
+        │       └── InstallCheckPage.ets# 安装环境 7 项体检
+        └── resources/
+            ├── base/element/           # 字符串、颜色
+            ├── base/media/             # 图标（tab 图标为可着色 SVG）
+            ├── base/profile/main_pages.json
+            └── rawfile/                # wl_key.pem、hsu_ca.pem（手表签名私钥/证书链）
+```
+
+---
+
+## 三、界面规范落实
+
+| 要求 | 实现 |
+| --- | --- |
+| 底部 tab 必须用官方 HDS 沉浸光感 | `Index.ets` 使用 `@kit.UIDesignKit` 的 `HdsTabs` + `HdsTabsController`，`.barPosition(BarPosition.End)` + `.barOverlap(true)` + `.barFloatingStyle({ barBottomMargin: 14, barSideMargin: 20, systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE } })`，没有任何自绘 tab 栏 |
+| 禁止 router | 全工程仅用 `Navigation` + `NavPathStack`（`@Provide('navStack')` / `@Consume('navStack')`），页面通过 `pushPathByName` 跳转，`pageMap` 统一分发 |
+| 主题跟随/白天/夜晚 | `Theme` 通过 `AppStorage` 的 `dark` 驱动（`@StorageLink('dark')`），三处入口（应用库右上角、详情页右上角、我的页分段）都会立即生效 |
+
+---
+
+## 四、功能对照（Android → HarmonyOS）
+
+| Android | HarmonyOS | 说明 |
+| --- | --- | --- |
+| `MainActivity` 三页 | `Index` + `StoreTab` / `DeviceTab` / `MeTab` | 应用库、设备、我的 |
+| `Api` / `AppItem` / `Adapter` | `Repo` / `Models.AppItem` / `StoreTab.appCard` | 目录 + 包列表、搜索、可下载/悬赏分段 |
+| `DetailActivity` | `DetailPage` | 80vp 图标、三项统计、分享/复制链接、适配 chips、截图横滑、介绍、版本表、悬赏弹窗 |
+| `AppManagerActivity` | `AppManagerPage` | 已安装列表、安装（直接/签名）、表盘直接传输/替换法、设为当前表盘、卸载 |
+| `PairActivity` | `PairPage` | 扫描列表、长按改华为账号、连接后返回 |
+| `HuaweiAuth` / `HuaweiIdActivity` | `HuaweiIdPage` | 内置 WebView 登录并从 Cookie `x-hd-grey` 提取 `agcTeamId-(\d+)` |
+| `DevicesActivity` | `DevicesPage` | 同步到 AGC 并申请 Profile、复制 UDID、删除记录 |
+| `HapSigner` / `P7b` / `Der` | `HapSigner` / `P7b` / `Der` | 华为 HAP 容器、proBlock、CMS(SHA256/ECDSA)、signHead、手写 ZIP |
+| `AgcApi` | `Agc` | token、应用查询/创建、证书、设备、Profile（DevEco 通道 + SA 通道）、URL 重签 |
+| `NativeHuaweiWatchBackend` | `WatchLink` | 连接、鉴权、配对收尾、列表、安装、表盘替换 |
+| `HuaweiProtocol` | `Protocol` | 0x5A 帧头、CRC16(0x1021)、TLV、varint、分帧 |
+| `HuaweiAuthProtocol` | `HiAuth.HiChain` | 四步 JSON 握手、`hichain_return_key` |
+| `HuaweiCryptoSupport` | `Crypto` + `HiAuth` | 摘要、PIN 解密、HKDF、bonding secret、AES-GCM/CBC |
+| `HuaweiFileUploadProtocol` | `WatchLink.handleUpload` | 40/2 文件信息、40/3 hash、40/4 参数、40/5 分块、40/6 确认、40/7 结果 |
+| `WatchfaceReplace` | `WatchfaceReplace` + `FaceTx` | 替换法状态机（前置列表复核、need 校验、后置确认） |
+| `HuaweiInstallPackageInspector` | `HapInspector` | `.hwt` / `.app` / `app.bin` 识别与载荷提取 |
+| `Img` | 系统 `Image(url)` | 鸿蒙图片组件自带内存+磁盘缓存，无需自建 LRU |
+| `Dl` 悬赏 | `DetailPage.bounty` | 邮箱 `harmonywatchapp@163.com`、`0.1 元`、`mailto:` 拉起邮件（失败复制邮箱） |
+
+---
+
+## 五、手表协议实现要点
+
+### 1. 传输
+
+**通道建立顺序（与安卓 `startRfcommConnection` + `connectRfcommSocket` 对齐）**
+
+1. 停扫描：`connection.stopBluetoothDiscovery()` / `ble.stopBLEScan()`，等待 300ms 让射频句柄释放；
+2. 系统配对：`connection.getPairState()`，未配对则 `connection.pairDevice()` 并轮询到 `BOND_STATE_BONDED`；
+3. SPP 连接：UUID `82FF3820-8411-400C-B85A-55BDB32CF060`，`type: SPP_RFCOMM`，**`secure: true`**（对应安卓 `createRfcommSocketToServiceRecord`，即加密通道）；
+4. 重试：最多 5 次、每次间隔 5000ms（安卓 `RFCOMM_RETRY_DELAY_MS`），第 5 次降级为 `secure: false` 兜底；
+5. GATT 回退：SPP 全失败后走 `ble.createGattClientDevice` → 服务 `FE86` / 写 `FE01` / 通知 `FE02`，MTU 协商后按 `max(20, mtu-3)` 切片串行写入。
+
+- 扫描：`connection.startBluetoothDiscovery()` + `on('bluetoothDeviceFind')` 取真实 MAC，BLE 扫描作补充；
+- 分帧：首帧 `flag=1`（含 service/command），中间 `flag=2`，末帧 `flag=3`；`len = 2 + (first?2:0) + n`；每帧独立 CRC；
+- GATT 额外切片：`Proto.transportChunks(frames, gattWriteSize)`，与安卓 `HuaweiProtocol.transportChunks` 一致。
+
+**连接排错：`BussinessError 2900099: Operation failed`**
+
+该码由 `socket.sppConnect` / `connection.pairDevice` 抛出，含义是"蓝牙栈操作失败"，绝大多数不是代码错误，而是链路前置条件不满足：
+
+| 原因 | 处理 |
+| --- | --- |
+| 设备未在系统蓝牙配对 | 已在 `ensurePaired()` 里自动发起配对，手表上点"确认"即可 |
+| 用非加密通道连加密服务 | 已改为 `secure: true`（此前误设为 `false`，是本次报错的直接原因之一） |
+| 扫描未停止就建链 | 连接前主动 `stopBluetoothDiscovery()` + 300ms 收尾 |
+| 旧 socket / 通道被占用 | 每次连接前关闭残留 socket 与 GATT；失败后立即 `sppCloseClientSocket` |
+| `sppConnect` 回调不返回 | 单次尝试 15s 超时，超时后迟到的 socket 立即关闭 |
+| 设备只支持 BLE | SPP 全部失败后自动回退 FE86 GATT 通道 |
+
+失败提示已翻译为中文，并在文案含"配对/通道"时于配对页显示「打开系统蓝牙设置」入口；「我的 → 诊断」新增通道类型、蓝牙开关、系统配对状态、最近错误码。
+
+### 2. 鉴权
+
+- 1/22 设备状态 → 1/51 安全协商（`mode` 由 `deviceSupportType` 推出：4→4，1/2/3/8→2）；
+- 完整 HiChain 四步：`isoSalt` / `peerAuthId` / `token` / `encAuthToken`，会话密钥 `HKDF(psk, randSelf‖randPeer, "hichain_iso_session_key")`，最终密钥 `hichain_return_key`；
+- HiChain Lite：`digestSecret` ⊕ `sha256(hex(PIN))`，`alg==1` 时走 PBKDF2(hex(key), hex(nonce), 1000, 256bit)；
+- PIN 由协议内部协商，**手表屏幕不会显示，用户无需（也无法）手动输入**，全部由 1/44 回包解密得到；
+- **PIN 解密（1/44 回包）**：密钥 `digestSecret(authVersion)`，密文取 tag1、IV 取 tag2，`encryptMethod==1` 走 AES-GCM，否则 AES-CBC/PKCS7（与安卓 `decryptPinCode → cryptTransaction(2, …)` 等价）。
+  - 主路径与安卓行为严格一致：**只要解密不抛异常就采纳，不校验明文内容**——手表加密的可能是 16 字节协议随机数而非 6 位数字，早期版本强制「必须是数字/可打印」会误杀正确结果。
+  - 主路径解出二进制时，再按「密钥 V1/V2/V3 × 算法 GCM/CBC-PKCS7/CBC-NoPadding × IV 原值/12/16/补零 × 字段正反」扫一遍候选，优先采纳像 PIN（全数字 4~8 位 / 可打印 ASCII / UTF-16LE 数字）的结果，并保留主路径结果兜底。
+  - 失败时把 `authVersion / encMethod / devType / authAlg / ct / siv / 候选明文` 写入「我的 → 诊断」，便于按固件差异继续收窄。
+  - `cryptoFramework` 在个别机型上调用对称解密会直接抛错（且被上层 catch 吞掉），此时自动退回**纯 ArkTS 实现的 AES-128-CBC**（`service/Aes.ets`，S 盒按 GF(2⁸) 定义生成，已在 Node 侧用真实固件数据交叉验证），保证 PIN 一定能解开；诊断页的 `AES 系统调用` 一行记录首次失败原因。
+- `authVersion` 从 1/1 的 tag5 第 2 字节取（安卓 `parseAuthVersion` 仅要求长度 ≥ 2，此处已对齐；此前误与 `serverNonce` 一起要求 ≥ 18，会导致取不到版本、用错摘要密钥）；
+- 绑定：1/15 `bondParams` → 1/14 `bond`，成功后密钥写入 preferences 供下次直连。
+
+### 3. 配对收尾（对齐原版 `pairing finalization`）
+
+```
+1/2 支持服务位图 → 1/3 支持命令能力
+  → 1/55 扩展能力（bit109 = 多设备）
+  → 26/5 华为账号（tag1=账号ID / 0，tag3=1）
+  → 1/49 设置相关（tag1..6 空）
+  → 1/48 协议同意（三条协议：software_update_service_statement / device_information_management / user_license_agreement，版本 20230508-20230508-0-0 + 毫秒时间戳）
+  → 1/63 反向能力（tag1 = FD F7 73 7A）
+  → 1/62 设备状态（多设备时，tag1=1、tag2=手机名、tag3=0）
+  → 1/18 活动类型 → 1/61 穿戴状态 → 1/53 连接状态
+  → 协议就绪：39/1 表盘参数上下文 → 39/2 表盘列表 → 42/3 应用列表
+```
+
+每一步都有 1.5s 超时兜底继续下一环；整链 2.5s 内无响应会直接进入"协议就绪"，避免旧固件卡死初始化。
+
+### 4. 列表
+
+- 应用：`129{ 130{ 3=名称, 4=版本, 5=大小, 6=包名, 9=versionCode, 13=type } }`；
+- 表盘：`129{ 130{ 3=资源ID, 4=版本, 5=标志位, 6/8/9=versionCode, 7=expandType } }`，
+  标志位 bit0=当前、bit1=预置、bit2=可编辑/可删除、bit3=视频、bit4=照片、bit5=试用、bit6=万花筒；
+- 中文名：列表回来后发 `39/6`，`tag1=2`（中文系统）/`1`（其它），`tag130{ 131{ 4=文件名 } ... }`，
+  手表回 `130{ 131{ 4=文件名, 5=显示名 } }`，用于把列表标题换成中文表盘名。
+
+### 5. 安装（0x28 / service 40）
+
+```
+40/2 fileInfo（1=文件名, 2=大小, 3=类型[1=表盘,6=应用], 表盘再带 5=名/6=版本）
+40/3 hash（1=fileId, 3=SHA256(payload)）
+40/4 参数（1=fileId, 3=appWaitTime, 5=unitSize, 6=maxApply, 7=interval, 9=不加密）
+40/4 回执（127=100000, 1=fileId, 不加密时 9=1）
+40/5 手表请求下一块（2=offset, 3=size）→ 40/6 分块（6 字节头：fileId/seq/offset + 数据）
+40/6 手表确认（127 非 0/100000 为失败）
+40/7 结果 → 回 40/7（127=100000）
+```
+
+加密分块为 `TLV{ 124=1, 125=事务IV, 126=密文 }`；GCM 条件 `encryptMethod==1 || deviceSupportType==4`；
+`deviceSupportType != 4` 时 IV 末 4 字节为递增计数器。
+
+### 6. 表盘替换法（鸿蒙 6.0.0.32+）
+
+普通"新增表盘"在新固件会被授权/摘要校验拦掉，因此改为挑选手表上已登记且允许改写的普通表盘槽：
+
+1. 拉一次新鲜列表复核目标（版本必须未变、仍可替换）；
+2. `39/3 { 1=资源ID, 2=版本, 3=1 }` 申请替换，校验回包 `error=0` 且 `need=1`；
+3. 走 40 文件传输，载荷名 `资源ID_新版本`；
+4. 等 `39/5` 上报 + 列表出现新版本 + 原生结果，全部满足才判定成功。
+
+### 7. 签名
+
+- 容器：`0xBE` magic + bundle + 文件表（文件名/附加字段/8 字节长度/内容）；
+- 头部：`proBlock`（0x02 块头 + profile）+ `0x00 块头`；
+- 摘要：4KB 分片的 SHA256；
+- CMS：`SignedData` + `SHA256/ECDSA`，证书链按 issuer/subject 哈希排序（根→叶）；
+- 尾部：`"hw signed app   1000"` + int32 子长度；
+- 外层 ZIP 手写：`extract_version=10`、`create_system=DOS`、STORED、无 extra 字段。
+
+---
+
+## 六、AGC 接口
+
+| 用途 | 接口 |
+| --- | --- |
+| 取 token | `POST /api/oauth2/v1/token` |
+| 设备列表 / 新增 | `GET/POST /api/publish/v2/device/list`、`/api/publish/v2/device` |
+| 证书列表 | `GET /api/publish/v2/cert/list` |
+| 应用查询 | `GET /api/publish/v2/appid-list?packageName=` |
+| 应用创建 | `POST /api/publish/v3/app?projectId=` |
+| 项目列表 | `GET /api/project-service/v1/projects` |
+| Profile | `POST /api/publish/v3/provision`（SA）/ `POST /api/cps/provision-manage/v1/ide/test/provision/add`（DevEco） |
+| URL 重签 | `POST /api/amis/app-manage/v1/objects/url/reapply` |
+
+两种凭据模式：
+
+- **AGC API 客户端**：`我的 → AGC 密钥 → 导入 AGC 密钥`，选 `agc-apiclient-*.json`，取 `client_id` / `client_secret`；
+- **DevEco 账号**：`我的 → AGC 密钥 → 登录 DevEco 账号`，内置 WebView 登录后从 localStorage/cookie 提取 `oauth2Token`、`uid`、`teamId`，请求头切换为 `oauth2Token` / `uid` / `teamId` + DevEco UA。
+
+---
+
+## 七、已知限制
+
+1. **签名需要自己的开发者账号**：本仓库不带任何 AGC 凭据，安装前必须登录自己的华为开发者账号（DevEco 账号或 AGC API 客户端）。AGC 上的调试证书必须与 `rawfile/wl_key.pem` 的私钥配对，否则手表会静默拒装——代码里已做公钥点比对与硬闸。
+2. **SPP 为主、GATT 兜底**：SPP 5 次重试仍失败时自动回退 `FE86/FE01/FE02` 低功耗通道；GATT 通道未在真机验证，若手表固件对 `writeWithoutResponse` 有限制可能仍需调整。
+3. **本工程 HAP 需要自己的签名配置**：`build-profile.json5` 的 `signingConfigs` 为空，本仓库产出 unsigned HAP，装手机需要自行在 DevEco 里配置签名（这不是手表包的签名，两套东西）。
+4. **表盘「替换法」暂不对外开放**：逻辑（`WatchfaceReplace.ets` + `WatchLink.startFaceReplace`）完整保留，但入口在 `AppManagerPage.chooseInstall` 里被注释掉，等 `.hwt` 端到端验证后再挂回来。
+5. **签名产物落应用沙箱**：手机上没有静默写公共「下载」目录的 API（`Environment.getUserDownloadDir()` 在手机上抛 801、直写 `/storage/Users/currentUser/Download` 是 EPERM），所以签好的包留在 `files/signed/<bundle>_signed.hap`。
+6. **主题只跟随系统**：`Theme.mode()` 恒为 `SYSTEM`，不再提供手动切换。
+4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时可长按设备手动填写账号 ID。
+5. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
+
+---
+
+## 八、构建校验记录
+
+```
+> hvigor BUILD SUCCESSFUL
+产物 entry/build/default/outputs/default/entry-default-signed.hap（约 1.1 MB）
+ArkTS 编译 0 error（仅保留 getContext 等官方弃用告警）
+实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2
+```
