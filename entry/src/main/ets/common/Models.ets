@@ -162,6 +162,19 @@ export class DeviceRecord {
   inAgc: boolean = false;
 }
 
+/**
+ * 「获取华为 ID」页面的入参。
+ * 结果走回调而不是全局 AppStorage：只有发起请求的那条链路会被通知，
+ * 弹窗可以据此重新打开并把新 ID 直接填进输入框。
+ */
+export class HuaweiIdArg {
+  onResult: (id: string) => void = (id: string) => {};
+
+  constructor(onResult: (id: string) => void) {
+    this.onResult = onResult;
+  }
+}
+
 export class ScanRow {
   name: string = '';
   addr: string = '';

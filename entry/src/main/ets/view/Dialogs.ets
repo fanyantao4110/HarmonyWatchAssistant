@@ -6,6 +6,8 @@ export struct AccountDialog {
   title: string = '华为账号';
   desc: string = '连接前必须填写正确的华为账号 ID。它不是手机号、邮箱、设备 UDID 或随意填写的数字。不知道账号 ID 时请点击下方“获取”自行查询；因乱填信息造成的连接或设备问题需由用户自行承担。';
   value: string = '';
+  /** 从网页取回 ID 重新弹窗时，说明一下输入框里的值是刚填进去的 */
+  tip: string = '';
   onSave: (id: string) => void = (id: string) => {};
   onGet: () => void = () => {};
   @State input: string = '';
@@ -26,6 +28,11 @@ export struct AccountDialog {
         .backgroundColor(Theme.isDark() ? '#2C2C2E' : '#F2F2F7')
         .fontColor(Theme.tx())
         .onChange((v: string) => { this.input = v; })
+      if (this.tip.length > 0) {
+        Text(this.tip)
+          .fontSize(12).fontColor(Theme.blue()).lineHeight(17).margin({ top: 6 })
+          .textAlign(TextAlign.Center)
+      }
       Text('获取')
         .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Theme.blue())
         .width('100%').height(52).textAlign(TextAlign.Center)

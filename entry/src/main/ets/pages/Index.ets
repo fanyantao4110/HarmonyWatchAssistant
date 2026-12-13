@@ -2,6 +2,7 @@ import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
 import { common } from '@kit.AbilityKit';
 import { Theme } from '../common/Theme';
 import { K } from '../common/Const';
+import { HuaweiIdArg } from '../common/Models';
 import { StoreTab } from './tabs/StoreTab';
 import { DeviceTab } from './tabs/DeviceTab';
 import { MeTab } from './tabs/MeTab';
@@ -78,7 +79,7 @@ struct Index {
     } else if (name === 'devices') {
       DevicesPage()
     } else if (name === 'huaweiId') {
-      HuaweiIdPage()
+      HuaweiIdPage({ arg: param as HuaweiIdArg })
     } else if (name === 'diag') {
       DiagPage()
     } else if (name === 'installCheck') {

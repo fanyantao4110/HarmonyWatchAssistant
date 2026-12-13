@@ -130,7 +130,7 @@ HarmonyWatchAssistant/
 | `DetailActivity` | `DetailPage` | 80vp 图标、三项统计、分享/复制链接、适配 chips、截图横滑、介绍、版本表、悬赏弹窗 |
 | `AppManagerActivity` | `AppManagerPage` | 已安装列表、安装（直接/签名）、表盘直接传输/替换法、设为当前表盘、卸载 |
 | `PairActivity` | `PairPage` | 扫描列表、长按改华为账号、连接后返回 |
-| `HuaweiAuth` / `HuaweiIdActivity` | `HuaweiIdPage` | 内置 WebView 登录并从 Cookie `x-hd-grey` 提取 `agcTeamId-(\d+)` |
+| `HuaweiAuth` / `HuaweiIdActivity` | `HuaweiIdPage` | 内置 WebView（电脑版 UA）加载开发者控制台，自动从 Cookie `x-hd-grey` 提取 `agcTeamId-(\d+)`，取到后回到账号弹窗并回填 |
 | `DevicesActivity` | `DevicesPage` | 同步到 AGC 并申请 Profile、复制 UDID、删除记录 |
 | `HapSigner` / `P7b` / `Der` | `HapSigner` / `P7b` / `Der` | 华为 HAP 容器、proBlock、CMS(SHA256/ECDSA)、signHead、手写 ZIP |
 | `AgcApi` | `Agc` | token、应用查询/创建、证书、设备、Profile（DevEco 通道 + SA 通道）、URL 重签 |
@@ -278,7 +278,7 @@ HarmonyWatchAssistant/
 4. **表盘「替换法」暂不对外开放**：逻辑（`WatchfaceReplace.ets` + `WatchLink.startFaceReplace`）完整保留，但入口在 `AppManagerPage.chooseInstall` 里被注释掉，等 `.hwt` 端到端验证后再挂回来。
 5. **签名产物落应用沙箱**：手机上没有静默写公共「下载」目录的 API（`Environment.getUserDownloadDir()` 在手机上抛 801、直写 `/storage/Users/currentUser/Download` 是 EPERM），所以签好的包留在 `files/signed/<bundle>_signed.hap`。
 6. **主题只跟随系统**：`Theme.mode()` 恒为 `SYSTEM`，不再提供手动切换。
-4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时可长按设备手动填写账号 ID。
+4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
 5. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
 
 ---

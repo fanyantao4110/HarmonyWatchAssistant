@@ -1,10 +1,13 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Theme } from '../common/Theme';
-import { ScanRow } from '../common/Models';
 import { WatchLink } from '../service/WatchLink';
 import { Store } from '../service/Store';
+import { HuaweiIdArg, ScanRow } from '../common/Models';
 import { AccountDialog } from '../view/Dialogs';
+
+/** 获取页返回后等退场动画结束再弹，不然弹窗会压在正要消失的网页上 */
+const REOPEN_DELAY: number = 420;
 
 @Component
 export struct PairPage {
@@ -13,7 +16,6 @@ export struct PairPage {
   @State rows: ScanRow[] = [];
   @State scanning: boolean = false;
   @State hint: string = '选择设备开始连接，长按可修改华为账号。';
-  @StorageProp('huawei_id') @Watch('onHuaweiId') huaweiId: string = '';
   private accDlg: CustomDialogController | undefined = undefined;
   private targetAddr: string = '';
   private targetName: string = '';
@@ -103,34 +105,32 @@ export struct PairPage {
     }
   }
 
-  /** 从「获取华为 ID」页面返回后自动回填并继续连接 */
-  private onHuaweiId(): void {
-    const id = this.huaweiId.trim();
-    if (id.length === 0) {
-      return;
+  /** 关闭当前账号弹窗（跳网页前必须先关，否则弹窗会一直叠在 WebView 上面） */
+  private closeAccount(): void {
+    if (this.accDlg !== undefined) {
+      this.accDlg.close();
+      this.accDlg = undefined;
     }
-    AppStorage.setOrCreate('huawei_id', '');
-    if (this.targetAddr.length === 0) {
-      return;
-    }
-    Store.putAccount(this.targetAddr, id);
-    Store.putKnown(this.targetAddr, this.targetName);
-    this.connect(this.targetAddr, this.targetName);
   }
 
-  private openAccount(addr: string, name: string): void {
+  /** 获取到华为 ID 后重新弹窗，新 ID 直接填进输入框 */
+  private openAccount(addr: string, name: string, preset: string = ''): void {
     this.targetAddr = addr;
     this.targetName = name;
     this.accDlg = new CustomDialogController({
       builder: AccountDialog({
-        value: Store.account(addr),
+        value: preset.length > 0 ? preset : Store.account(addr),
+        tip: preset.length > 0 ? '已从网页读取并填入新的华为 ID，确认后点“保存”。' : '',
         onSave: (id: string) => {
           Store.putAccount(this.targetAddr, id);
           Store.putKnown(this.targetAddr, this.targetName);
           this.connect(this.targetAddr, this.targetName);
         },
         onGet: () => {
-          this.stack.pushPathByName('huaweiId', '');
+          this.closeAccount();
+          this.stack.pushPathByName('huaweiId', new HuaweiIdArg((id: string) => {
+            setTimeout(() => this.openAccount(this.targetAddr, this.targetName, id), REOPEN_DELAY);
+          }));
         }
       }),
       autoCancel: true,
