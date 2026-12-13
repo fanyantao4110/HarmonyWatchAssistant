@@ -21,6 +21,10 @@ class FaceTx {
   waitingPreList: boolean = false;
   /** 正在走 0x28 文件传输 */
   uploading: boolean = false;
+  /** 已发出后置 0x27/0x03，等这一次自己触发的列表（安卓 ownQuery + postGeneration） */
+  waitingList: boolean = false;
+  /** 0x28 已传完 */
+  uploadDone: boolean = false;
 
   constructor(state: FaceReplaceState, payload: Uint8Array, sourceName: string) {
     this.state = state;
@@ -257,9 +261,23 @@ export class WatchLink {
   private accountOpt: boolean = false;
   /** 普通表盘操作：1=激活 2=删除，用于结果提示 */
   private faceOp: number = 0;
+  /** 普通表盘操作的文件名（name_version），重发与提示都要用 */
+  private faceOpName: string = '';
+  /** 100004「手表忙」恢复重试次数（安卓 recoverAfter100004：先重试，再重连） */
+  private faceOpRetry: number = 0;
+  private uploadRetry: number = 0;
   private hi: HiSession | undefined = undefined;
   private uploadPayload: Uint8Array | undefined = undefined;
   private uploadName: string = '';
+  /** 发起 0x28 注册用的 TLV，100004「手表忙」时原样重发一次 */
+  private uploadRegTlv: Tlv | undefined = undefined;
+  /** 表盘已存在 → 改为激活，激活结果要当成这次安装的结果回给界面 */
+  private activateInstall: boolean = false;
+  /** 本 App 传上表的表盘资源 ID（一定是第三方表盘） */
+  private faceOwn: Set<string> = new Set<string>();
+  /** 固件实测拒绝改写的表盘资源 ID（本表预置表盘不带 0x02 位，只能靠失败记忆识别） */
+  private faceReject: Set<string> = new Set<string>();
+  private faceMemoAddr: string = '';
   private uploadType: number = 6;
   private uploadFileId: number = 0;
   private uploadOffset: number = 0;
@@ -2282,11 +2300,20 @@ export class WatchLink {
     if (!this.connected) {
       return;
     }
+    const m = mode === undefined ? 3 : mode;
+    const tx = this.repl;
+    const waiting = tx !== undefined && tx.waitingPreList && !tx.state.terminal();
+    if (waiting && m !== 2) {
+      // 替换事务正在等 tag6=2 的前置列表：此刻插一个 tag6=3 的普通列表，
+      // 回包会先占掉 faceListMode，前置校验就永远等不到（安卓用管理队列串行避免抢跑）。
+      L.w('face list 3 skipped: replacement waiting for pre-list');
+      return;
+    }
     // 安卓两套取值：普通列表 tag6=3；**替换法前置列表固定 tag6=2**
     // （NativeHuaweiWatchBackend 里 27/02 的两处调用）。之前替换流程误用了 3，
     // 手表回的是普通列表模型，替换事务拿不到该模型下的槽位信息，行为跟原版不一致。
-    this.faceListMode = mode === undefined ? 3 : mode;
-    this.send(39, 2, new Tlv().putEmpty(1).putByte(6, this.faceListMode));
+    this.faceListMode = m;
+    this.send(39, 2, new Tlv().putEmpty(1).putByte(6, m));
   }
 
   /** 中文系统按 LANGUAGE_CHINESE=2 请求，否则按 LANGUAGE_OTHER=1 */
@@ -2387,8 +2414,86 @@ export class WatchLink {
     this.onLists();
   }
 
+  /**
+   * 表盘来源记忆（按设备分开存）。
+   *
+   * ★ 为什么需要：这块表的固件在 0x27/0x02 里**不给出厂预置打 PRESET(0x02) 位**，
+   * 预置槽和普通第三方槽报回来的 type 都是 0x04（可删除）——所以光看标志位必然把
+   * 预置当普通表盘（相册/视频表盘另说，它们带 0x10/0x20，能被认出来）。
+   * 固件愿意把它当什么，只有真发一次 0x27/0x03 才见分晓（预置回 100014 / need=0），
+   * 于是把结论记下来：
+   *   own    = 本 App 传上去的 ID → 一定是第三方表盘，替换法优先选它；
+   *   reject = 被固件拒过改写的 ID → 之后一律标「预置表盘」并置灰，不再让人白试一次。
+   */
+  private static joinMemo(set: Set<string>): string {
+    let s = '';
+    for (const v of set) {
+      if (s.length > 0) {
+        s += ',';
+      }
+      s += v;
+    }
+    return s;
+  }
+
+  private static readMemo(s: string): Set<string> {
+    const out = new Set<string>();
+    if (s.length === 0) {
+      return out;
+    }
+    for (const p of s.split(',')) {
+      if (p.length > 0) {
+        out.add(p);
+      }
+    }
+    return out;
+  }
+
+  private loadFaceMemo(): void {
+    const a = Store.norm(this.addr);
+    if (this.faceMemoAddr === a) {
+      return;
+    }
+    this.faceMemoAddr = a;
+    this.faceOwn = WatchLink.readMemo(Store.cfgGet('face_own_' + a, ''));
+    this.faceReject = WatchLink.readMemo(Store.cfgGet('face_reject_' + a, ''));
+    L.i('face memo load addr=' + a + ' own=' + this.faceOwn.size + ' reject=' + this.faceReject.size);
+  }
+
+  private memoAdd(which: string, id: string): void {
+    if (id.length === 0) {
+      return;
+    }
+    this.loadFaceMemo();
+    const set = which === 'own' ? this.faceOwn : this.faceReject;
+    if (set.has(id)) {
+      return;
+    }
+    set.add(id);
+    Store.cfgPut('face_' + which + '_' + Store.norm(this.addr), WatchLink.joinMemo(set));
+    L.i('face memo add ' + which + ' id=' + id);
+  }
+
+  /** 误判解除：用户确认这块表盘不是预置的（例如表盘市场下载的第三方表盘） */
+  unmarkFaceRejected(item: WatchItem): void {
+    const id = WatchfaceReplace.resourceIdOf(item.identifier);
+    if (id.length === 0) {
+      return;
+    }
+    this.loadFaceMemo();
+    if (!this.faceReject.has(id)) {
+      return;
+    }
+    this.faceReject.delete(id);
+    Store.cfgPut('face_reject_' + Store.norm(this.addr), WatchLink.joinMemo(this.faceReject));
+    item.rejected = false;
+    item.kind = WatchfaceReplace.kind(item);
+    L.i('face memo clear reject id=' + id);
+  }
+
   private handleFaceList(t: Tlv): void {
     const items: WatchItem[] = [];
+    this.loadFaceMemo();
     for (const o of t.objects(129, 130)) {
       const id = o.firstString(3);
       if (id.length === 0) {
@@ -2396,24 +2501,64 @@ export class WatchLink {
       }
       const ver = o.firstString(4);
       const flags = o.firstByte(5, 0);
-      let vcode = o.firstAsInteger(6, 0);
-      if (vcode === 0) {
-        vcode = o.firstAsInteger(8, 0);
+      // 安卓 firstPresentInteger(6,8,9) 拿的是**字节数**（sizeBytes），不是 versionCode；
+      // 之前按 versionCode 显示，界面上每个表盘都挂着一串看不出意义的数字。
+      let size = o.firstAsInteger(6, 0);
+      if (size === 0) {
+        size = o.firstAsInteger(8, 0);
       }
-      if (vcode === 0) {
-        vcode = o.firstAsInteger(9, 0);
+      if (size === 0) {
+        size = o.firstAsInteger(9, 0);
       }
       const w = new WatchItem();
       w.type = 2;
-      w.identifier = id + '_' + ver;
+      // watchfaceFullFileName：版本为空时不能留一个尾下划线，否则 resourceIdOf/split 会错位
+      w.identifier = ver.length > 0 ? id + '_' + ver : id;
       w.title = id;
       w.version = ver;
       w.current = (flags & 1) !== 0;
       w.preset = ((flags >> 1) & 1) !== 0;
-      w.rawType = flags;
+      // tag5 缺失时不能当 0 用（0 会被读成「普通表盘」），标 -1 让判定直接否掉
+      w.rawType = o.contains(5) ? flags : -1;
       w.expandType = o.contains(7) ? o.firstByte(7, 0) : -1;
-      w.details = (w.current ? '当前表盘 · ' : '') + (w.preset ? '预置 · ' : '') + 'versionCode ' + vcode;
+      w.size = size;
+      w.mine = this.faceOwn.has(id);
+      w.rejected = this.faceReject.has(id);
+      w.kind = WatchfaceReplace.kind(w);
+      w.status = WatchfaceReplace.flagsLabel(w);
+      const det: string[] = [];
+      // 原始 type 位直接摊出来：排查「为什么这块表盘被当成普通表盘」全靠它
+      if (w.rawType < 0) {
+        det.push('type 未读到');
+      } else {
+        det.push('type 0x' + (flags & 0xff).toString(16));
+      }
+      if (w.status.length > 0) {
+        det.push(w.status);
+      }
+      if (w.mine) {
+        det.push('本工具传的');
+      }
+      if (size > 0) {
+        det.push(U.humanSize(size));
+      }
+      if (w.expandType > 0) {
+        det.push('expandedType ' + w.expandType);
+      }
+      w.details = det.join(' · ');
+      // 与安卓 handleWatchfaceList 同款逐条日志，抓 hilog 就能看清每块表盘的原始 type 位
+      L.i('face item id=' + id + ' ver=' + ver + ' rawType=0x' + (w.rawType < 0 ? 'none' : flags.toString(16)) +
+        ' expand=' + w.expandType + ' size=' + size + ' kind=' + w.kind +
+        ' mine=' + w.mine + ' rejected=' + w.rejected +
+        ' strict=' + WatchfaceReplace.isReplaceable(w) + ' (' + WatchfaceReplace.describe(w) + ')');
       items.push(w);
+    }
+    const tx00 = this.repl;
+    if (items.length === 0 && !t.contains(129) && tx00 !== undefined && tx00.waitingPreList) {
+      // 安卓同款：空回包不算列表，但替换事务不能一直挂着等
+      tx00.waitingPreList = false;
+      this.failRepl('手表返回的表盘列表为空，无法确认替换槽，请刷新后重试');
+      return;
     }
     if (this.faceListMode === 2) {
       // 替换法前置列表：只给替换事务用，绝不写进 UI 列表
@@ -2459,7 +2604,10 @@ export class WatchLink {
         this.sendReplaceOp(tx);
         return;
       }
-      tx.state.onList(items, true);
+      // 安卓 onList(faces, generation, ownQuery)：只有「后置 0x27/0x03 之后自己拉的那份」
+      // 才算数，否则界面上一次普通刷新回来的旧列表就能把事务判成成功/失败。
+      tx.state.onList(items, tx.waitingList);
+      tx.waitingList = false;
       if (tx.state.phase === ReplacePhase.LISTED) {
         this.succeedRepl();
       }
@@ -2499,13 +2647,33 @@ export class WatchLink {
   }
 
   // ---------------- 删除 / 激活 ----------------
+  /**
+   * 对应安卓 normalizedWatchfaceOperationFileName：
+   * identifier 已经是 name_version 就直接用，否则补一个 _version。
+   */
+  private faceOpFileName(item: WatchItem): string {
+    if (item.identifier.indexOf('_') >= 0 || item.version.length === 0) {
+      return item.identifier;
+    }
+    return item.identifier + '_' + item.version;
+  }
+
+  /** 对应安卓 watchfaceOperationTlv：按**第一个**下划线拆成 tag1=name、tag2=version，再带 tag3=操作 */
+  private sendFaceOp(fileName: string, op: number): void {
+    const cut = fileName.indexOf('_');
+    const name = cut <= 0 ? fileName : fileName.substring(0, cut);
+    const ver = cut <= 0 ? '' : fileName.substring(cut + 1);
+    this.send(39, 3, new Tlv().putStr(1, name).putStr(2, ver).putByte(3, op));
+  }
+
   deleteItem(item: WatchItem): void {
     if (item.type === 1) {
       this.send(42, 1, new Tlv().putByte(1, 1).putStr(2, item.identifier));
     } else {
-      const id = WatchfaceReplace.resourceIdOf(item.identifier);
       this.faceOp = 2;
-      this.send(39, 3, new Tlv().putStr(1, id).putStr(2, item.version).putByte(3, 2));
+      this.faceOpName = this.faceOpFileName(item);
+      this.faceOpRetry = 0;
+      this.sendFaceOp(this.faceOpName, 2);
     }
   }
 
@@ -2514,9 +2682,10 @@ export class WatchLink {
     if (item.type !== 2) {
       return;
     }
-    const id = WatchfaceReplace.resourceIdOf(item.identifier);
     this.faceOp = 1;
-    this.send(39, 3, new Tlv().putStr(1, id).putStr(2, item.version).putByte(3, 1));
+    this.faceOpName = this.faceOpFileName(item);
+    this.faceOpRetry = 0;
+    this.sendFaceOp(this.faceOpName, 1);
   }
 
   // ---------------- 文件上传 ----------------
@@ -2537,6 +2706,7 @@ export class WatchLink {
     this.uploadOffset = 0;
     this.uploadParamsReady = false;
     this.uploadCounter = 0;
+    this.uploadRetry = 0;
     this.onInstall(0, '已准备安装包（' + buf.length + ' 字节）');
     const t = new Tlv().putStr(1, fileName).putInt(2, buf.length).putByte(3, fileType);
     if (fileType === 1 && fileName.indexOf('_') > 0) {
@@ -2544,11 +2714,45 @@ export class WatchLink {
       t.putStr(5, fileName.substring(0, cut));
       t.putStr(6, fileName.substring(cut + 1));
     }
+    this.uploadRegTlv = t;
+    this.activateInstall = false;
     return new Promise<void>((resolve: () => void) => {
       this.installResolve = resolve;
       this.send(40, 2, t);
       this.resetInstallTimer();
     });
+  }
+
+  /**
+   * 传输彻底结束（成功或失败）后回收 Promise/定时器。
+   * 替换法里 0x28 传完不等于事务结束，必须静默收尾，否则 120s 兜底定时器
+   * 会冒出一句「手表长时间没有响应」，把还在等应用上报的事务判成失败。
+   */
+  private endUploadQuiet(): void {
+    this.uploadPayload = undefined;
+    if (this.installTimer !== -1) {
+      clearTimeout(this.installTimer);
+      this.installTimer = -1;
+    }
+    const r = this.installResolve;
+    this.installResolve = undefined;
+    if (r !== undefined) {
+      r();
+    }
+  }
+
+  /**
+   * 对应安卓 activateExistingWatchfaceUpload：表盘已在手表上（预置 / 之前传过），
+   * 不再重复传文件，直接发 0x27/0x03(op=1) 启用它。
+   */
+  private activateExistingFace(fileName: string): void {
+    this.onInstall(99, '表盘已在手表上，直接启用…');
+    this.endUploadQuiet();
+    this.faceOp = 1;
+    this.faceOpName = fileName;
+    this.faceOpRetry = 0;
+    this.activateInstall = true;
+    this.sendFaceOp(fileName, 1);
   }
 
   /** 每收到一次上传相关报文就续期，避免大包传输被固定超时误判 */
@@ -2564,8 +2768,25 @@ export class WatchLink {
     }, 120000);
   }
 
+  /**
+   * 传输类失败的统一出口。
+   * 替换事务还挂着时必须先回收事务（failRepl → dropRepl → endUploadQuiet），
+   * 否则 90s 兜底定时器又补一句「手表长时间没有响应」。
+   */
+  private failUpload(msg: string, why?: string): void {
+    const tx = this.repl;
+    if (tx !== undefined && tx.uploading) {
+      tx.state.fail(why === undefined ? 'UPLOAD_FAILED' : why);
+      this.failRepl(msg);
+      return;
+    }
+    this.finishInstall(false, msg);
+  }
+
   private finishInstall(ok: boolean, msg: string): void {
     this.uploadPayload = undefined;
+    this.uploadRegTlv = undefined;
+    this.activateInstall = false;
     if (this.installTimer !== -1) {
       clearTimeout(this.installTimer);
       this.installTimer = -1;
@@ -2588,7 +2809,29 @@ export class WatchLink {
     if (cid === 2) {
       const r = p.tlv.firstAsInteger(127, 0);
       if (r !== 0 && r !== 100000) {
-        this.finishInstall(false, '手表拒绝安装包（' + r + '）');
+        const tx = this.repl;
+        const replacing = tx !== undefined && tx.uploading;
+        // 安卓 activateExistingWatchfaceUpload：表盘已存在（预置/传过同一块）时固件回 100008/140008，
+        // 这不是失败 —— 直接发 0x27/0x03(op=1) 把手上那份启用即可。
+        // 之前这里一律报「手表拒绝安装包（140008）」，于是手表上本来就有的预置表盘
+        // 被当成一个全新第三方表盘硬塞，永远装不上。
+        if (WatchfaceReplace.existsCode(r) && this.uploadType === 1 && !replacing) {
+          this.activateExistingFace(this.uploadName);
+          return;
+        }
+        if (WatchfaceReplace.busyCode(r) && this.uploadRetry === 0) {
+          // 安卓 recoverAfter100004：先等 800ms 原样重发一次
+          this.uploadRetry++;
+          this.onInstall(0, '手表表盘服务正忙，正在重试…');
+          setTimeout(() => {
+            if (this.uploadPayload !== undefined && this.uploadRegTlv !== undefined) {
+              this.send(40, 2, this.uploadRegTlv);
+            }
+          }, 800);
+          return;
+        }
+        this.failUpload(this.uploadType === 1 ? WatchfaceReplace.errorText(r) : ('手表拒绝安装包（' + r + '）'),
+          'REGISTER_REJECTED(' + r + ')');
         return;
       }
       return;
@@ -2606,7 +2849,7 @@ export class WatchLink {
       this.uploadNoEnc = p.tlv.firstByte(9, 0) === 1;
       this.uploadParamsReady = true;
       if (!this.uploadNoEnc && this.secretKey === undefined) {
-        this.finishInstall(false, '手表要求加密传输，但当前会话没有可用密钥，请重新连接后重试');
+        this.failUpload('手表要求加密传输，但当前会话没有可用密钥，请重新连接后重试', 'NO_SESSION_KEY');
         return;
       }
       const ack = new Tlv().putInt(127, 100000).putByte(1, this.uploadFileId);
@@ -2631,7 +2874,7 @@ export class WatchLink {
         this.repl.state.onNativeProgress(pct);
       }
       if (chunk <= 0) {
-        this.finishInstall(false, '手表请求了空数据块');
+        this.failUpload('手表请求了空数据块', 'EMPTY_CHUNK_REQUEST');
         return;
       }
       if (this.uploadUnit <= 0) {
@@ -2639,7 +2882,7 @@ export class WatchLink {
       }
       const frames = await this.chunkFrames(payload, this.uploadOffset, chunk, this.uploadUnit);
       if (frames.length === 0) {
-        this.finishInstall(false, '无法生成传输数据块');
+        this.failUpload('无法生成传输数据块', 'CHUNK_BUILD_FAILED');
         return;
       }
       for (const f of frames) {
@@ -2651,7 +2894,8 @@ export class WatchLink {
       // 每块数据的确认，非 0/100000 表示手表拒收
       const r = p.tlv.firstAsInteger(127, 0);
       if (r !== 0 && r !== 100000) {
-        this.finishInstall(false, '手表拒绝数据块（' + r + '）');
+        this.failUpload((this.uploadType === 1 ? '表盘数据被手表拒收：' : '手表拒绝数据块：') +
+          WatchfaceReplace.errorText(r), 'CHUNK_REJECTED(' + r + ')');
       }
       return;
     }
@@ -2660,8 +2904,12 @@ export class WatchLink {
       const tx = this.repl;
       if (tx !== undefined && tx.uploading) {
         tx.uploading = false;
+        tx.uploadDone = true;
         tx.state.onNativeResult(1);
-        this.uploadPayload = undefined;
+        // 文件传完只是替换事务的一半：后面还要等 0x27/0x05 上报 + 后置 0x27/0x03。
+        // 必须静默回收这次 0x28 的 Promise/兜底定时器，否则 120s 后会冒一句
+        // 「手表长时间没有响应」，把还在等上报的事务直接判死。
+        this.endUploadQuiet();
         if (tx.state.phase === ReplacePhase.LISTED) {
           this.succeedRepl();
         } else {
@@ -2675,20 +2923,25 @@ export class WatchLink {
         return;
       }
       this.onInstall(100, '传输完成，手表正在安装');
+      if (this.uploadType === 1) {
+        // 传成功的表盘必然是第三方表盘，记下来给替换法当首选目标
+        this.memoAdd('own', WatchfaceReplace.resourceIdOf(this.uploadName));
+      }
       this.finishInstall(true, this.uploadType === 6 ? '安装完成' : '表盘已传输，请在手表上确认');
-      setTimeout(() => this.requestAppList(), 1500);
+      // 传的是表盘就得刷表盘列表，之前一律刷应用列表，装完表盘界面还是旧的
+      setTimeout(() => {
+        if (this.uploadType === 1) {
+          this.requestFaceList();
+        } else {
+          this.requestAppList();
+        }
+      }, 1500);
       return;
     }
     if (cid === 8) {
       const r = p.tlv.firstAsInteger(127, 0);
-      const tx = this.repl;
-      if (tx !== undefined && tx.uploading) {
-        tx.uploading = false;
-        tx.state.fail('UPLOAD_DEVICE_ERROR(' + r + ')');
-        this.failRepl('表盘文件传输失败：' + r);
-        return;
-      }
-      this.finishInstall(false, '手表返回错误：' + r);
+      this.failUpload((this.uploadType === 1 ? '表盘文件传输失败：' : '手表返回错误：') +
+        WatchfaceReplace.errorText(r), 'UPLOAD_DEVICE_ERROR(' + r + ')');
     }
   }
 
@@ -2761,13 +3014,16 @@ export class WatchLink {
     if (this.repl !== undefined && !this.repl.state.terminal()) {
       throw new Error('已有表盘替换任务在进行中');
     }
+    if (this.uploadPayload !== undefined) {
+      throw new Error('正在传输另一个安装包，请等它结束');
+    }
     if (!WatchfaceReplace.isReplaceable(target)) {
       throw new Error('该表盘不能作为替换目标：' + WatchfaceReplace.describe(target));
     }
     const resourceId = WatchfaceReplace.resourceIdOf(target.identifier);
     const baseline = target.version;
     if (resourceId.length === 0 || baseline.length === 0) {
-      throw new Error('目标表盘缺少资源 ID 或版本号');
+      throw new Error('目标表盘缺少资源 ID 或版本号（version 为空的槽不能替换，请先刷新列表）');
     }
     const next = WatchfaceReplace.nextVersion(baseline);
     if (next.length === 0) {
@@ -2779,9 +3035,14 @@ export class WatchLink {
     fs.readSync(file.fd, payload.buffer, { offset: 0, length: stat.size });
     fs.closeSync(file);
 
+    L.i('REPLACE enter target=' + target.identifier + ' id=' + resourceId + ' baseline=' + baseline +
+      ' next=' + next + ' rawType=0x' + target.rawType.toString(16) + ' expand=' + target.expandType +
+      ' kind=' + target.kind + ' bytes=' + payload.length + ' src=' + sourceName);
     const tx = new FaceTx(new FaceReplaceState(resourceId, baseline, next), payload, sourceName);
     tx.waitingPreList = true;
     this.repl = tx;
+    this.replFaces = [];
+    this.activateInstall = false;
     this.onInstall(0, '正在获取手表表盘列表…');
     if (this.replTimer >= 0) {
       clearTimeout(this.replTimer);
@@ -2830,7 +3091,8 @@ export class WatchLink {
     }
     const fileName = WatchfaceReplace.replacementFileName(tx.state.id, tx.state.version);
     this.onInstall(0, '正在申请替换表盘槽…');
-    this.send(39, 3, new Tlv().putStr(1, tx.state.id).putStr(2, tx.state.version).putByte(3, 1));
+    L.i('REPLACE TX 27/03 file=' + fileName);
+    this.sendFaceOp(fileName, 1);
   }
 
   private handleFaceOperation(t: Tlv): void {
@@ -2839,12 +3101,37 @@ export class WatchLink {
       // 普通删除 / 激活：按结果提示并刷新列表
       const r = t.firstAsInteger(127, 0);
       const op = this.faceOp;
+      const activating = this.activateInstall;
       if (r === 0 || r === 100000) {
-        this.onState(op === 2 ? '表盘已删除' : (op === 1 ? '已切换当前表盘' : '手表已收到表盘操作请求'));
+        this.activateInstall = false;
+        this.faceOpRetry = 0;
+        if (activating) {
+          this.onInstall(100, '表盘已在手表上，已启用');
+          this.finishInstall(true, '表盘已启用（手表上本来就有）');
+        } else {
+          this.onState(op === 2 ? '表盘已删除' : (op === 1 ? '已切换当前表盘' : '手表已收到表盘操作请求'));
+        }
         setTimeout(() => this.requestFaceList(), 2500);
+      } else if (WatchfaceReplace.busyCode(r) && this.faceOpRetry === 0 && this.faceOpName.length > 0) {
+        // 安卓 recoverAfter100004：第一次先等 800ms 原样重发，别直接报失败
+        this.faceOpRetry++;
+        this.onState('手表表盘服务正忙，正在重试…');
+        const op2 = this.faceOp;
+        const nm = this.faceOpName;
+        setTimeout(() => {
+          if (this.connected) {
+            this.sendFaceOp(nm, op2);
+          }
+        }, 800);
+        return;
       } else {
-        this.lastError = '表盘操作失败：' + r;
-        this.onState('表盘操作失败：' + r);
+        this.activateInstall = false;
+        this.faceOpRetry = 0;
+        this.lastError = WatchfaceReplace.errorText(r);
+        this.onState('表盘操作失败：' + WatchfaceReplace.errorText(r));
+        if (activating) {
+          this.finishInstall(false, WatchfaceReplace.errorText(r));
+        }
       }
       this.faceOp = 0;
       return;
@@ -2856,13 +3143,21 @@ export class WatchLink {
     }
     const err: number | undefined = t.contains(127) ? t.firstAsInteger(127, 0) : undefined;
     const need: number | undefined = t.contains(4) ? t.firstAsInteger(4, 0) : undefined;
+    L.i('REPLACE RX 27/03 error=' + (err === undefined ? 'none' : err) + ' need=' +
+      (need === undefined ? 'none' : need) + ' echo=' + echoId + '/' + echoVer);
     const action = tx.state.onOperationResponse(err, need);
     if (tx.state.phase === ReplacePhase.NO_TRANSFER) {
-      this.failRepl('手表未要求新文件（need=0），该表盘槽不支持替换');
+      // 固件说「不用传新文件」= 拒绝改写这个槽，记下 ID，下次直接标成预置表盘
+      this.memoAdd('reject', tx.state.id);
+      this.failRepl('手表不接受这个表盘槽的替换（need=0）：这就是出厂预置表盘。' +
+        '请改选列表里标「第三方表盘」或 ✓ 的那块');
       return;
     }
     if (tx.state.phase === ReplacePhase.FAILED) {
-      this.failRepl('替换被拒绝：' + tx.state.reason);
+      if (err !== undefined && (err === 100014 || err === 140014)) {
+        this.memoAdd('reject', tx.state.id);
+      }
+      this.failRepl('替换被拒绝：' + (err === undefined ? tx.state.reason : WatchfaceReplace.errorText(err)));
       return;
     }
     if (action === ReplaceAction.UPLOAD) {
@@ -2873,6 +3168,7 @@ export class WatchLink {
       return;
     }
     if (action === ReplaceAction.QUERY) {
+      tx.waitingList = true;
       // 安卓 POST_WATCHFACE_OPERATION_REFRESH_DELAY_MS = 6000：
       // 后置操作回包后固件要几秒才把新版本登记进列表，早拉只会拿到旧数据、误判失败
       setTimeout(() => this.requestFaceList(3), 6000);
@@ -2891,36 +3187,50 @@ export class WatchLink {
     }
     const tx = this.repl;
     if (tx === undefined || tx.state.terminal()) {
-      // 普通「新增表盘」：回确认，必要时再做一次激活操作
+      // 普通路径：先回「已收到」，再判断这次上报到底关不关心
       const cut = name.indexOf('_');
-      const id = cut > 0 ? name.substring(0, cut) : name;
-      const ver = cut > 0 ? name.substring(cut + 1) : '';
       if (!t.contains(127) || t.firstAsInteger(127, 0) === 100000) {
-        this.send(39, 5, new Tlv().putStr(1, id).putStr(2, ver).putInt(127, 100000));
+        this.send(39, 5, new Tlv().putStr(1, cut > 0 ? name.substring(0, cut) : name)
+          .putStr(2, cut > 0 ? name.substring(cut + 1) : '').putInt(127, 100000));
       }
-      if (type === 2 && this.uploadType === 1) {
-        this.send(39, 3, new Tlv().putStr(1, id).putStr(2, ver).putByte(3, 1));
-        this.onInstall(100, '表盘安装完成');
-        this.finishInstall(true, '表盘安装完成');
-      } else if (type !== 2 && this.uploadType === 1) {
-        this.onInstall(100, '表盘已安装');
-        this.finishInstall(true, '表盘已安装');
+      // 安卓 handleWatchfaceConfirm 的 z：只有 awaitingWatchfaceInstallsByAddress 里
+      // 有同名会话，这份上报才算装完的凭证。普通新增表盘在 0x28 传完时已经给过结论，
+      // 这里不能再报一次成功、更不能再补一次激活操作（会把手表当前表盘乱切）。
+      if (!this.activateInstall || this.faceOpName !== name) {
+        L.i('27/05 acknowledged without pending install: file=' + name + ' report=' + type);
+        return;
       }
+      if (type === 2) {
+        // reportType=2：手表要求后置激活，等 0x27/0x03 的回包再定成败
+        this.onInstall(98, '手表要求后置确认，正在启用…');
+        this.faceOp = 1;
+        this.faceOpName = name;
+        this.faceOpRetry = 0;
+        this.sendFaceOp(name, 1);
+        return;
+      }
+      this.faceOp = 0;
+      this.onInstall(100, '表盘已安装');
+      this.finishInstall(true, '表盘已安装');
+      setTimeout(() => this.requestFaceList(), 2500);
       return;
     }
     const err: number | undefined = t.contains(127) ? t.firstAsInteger(127, 0) : undefined;
+    L.i('REPLACE RX 27/05 report=' + type + ' error=' + (err === undefined ? 'none' : err) +
+      ' file=' + name);
     // 先回一个「已收到」，避免手表一直等
     if (err === undefined || err === 100000) {
       this.send(39, 5, new Tlv().putStr(1, tx.state.id).putStr(2, tx.state.version).putInt(127, 100000));
     }
     const action = tx.state.onReport(type, err);
     if (tx.state.phase === ReplacePhase.FAILED) {
-      this.failRepl('表盘应用失败：' + tx.state.reason);
+      this.failRepl('表盘应用失败：' + (err === undefined ? tx.state.reason : WatchfaceReplace.errorText(err)));
       return;
     }
     if (action === ReplaceAction.ACTIVATE) {
       this.onInstall(100, '手表要求后置确认…');
-      this.send(39, 3, new Tlv().putStr(1, tx.state.id).putStr(2, tx.state.version).putByte(3, 1));
+      const pf = WatchfaceReplace.replacementFileName(tx.state.id, tx.state.version);
+      this.sendFaceOp(pf, 1);
     }
   }
 
@@ -2928,26 +3238,40 @@ export class WatchLink {
     return t.contains(127) ? t.firstAsInteger(127, 0) : undefined;
   }
 
-  private failRepl(msg: string): void {
-    const tx = this.repl;
+  /** 事务结束统一清理：定时器 + 半途的 0x28 传输 + 前置/后置列表等待标记 */
+  private dropRepl(tx: FaceTx | undefined): void {
     this.repl = undefined;
     if (this.replTimer >= 0) {
       clearTimeout(this.replTimer);
       this.replTimer = -1;
     }
-    if (tx !== undefined) {
-      this.onInstallDone(false, msg + '（' + tx.state.reason + '）');
-    } else {
-      this.onInstallDone(false, msg);
+    if (tx === undefined) {
+      return;
     }
+    tx.waitingPreList = false;
+    tx.waitingList = false;
+    if (tx.uploading) {
+      tx.uploading = false;
+      // 传输中途失败/取消：把这次 0x28 的 Promise 和兜底定时器一起收掉
+      this.endUploadQuiet();
+    }
+  }
+
+  private failRepl(msg: string): void {
+    const tx = this.repl;
+    const why = tx === undefined ? '' : tx.state.reason;
+    this.dropRepl(tx);
+    L.w('REPLACE fail ' + msg + ' reason=' + why);
+    this.onInstallDone(false, why.length > 0 ? (msg + '（' + why + '）') : msg);
   }
 
   private succeedRepl(): void {
     const tx = this.repl;
-    this.repl = undefined;
-    if (this.replTimer >= 0) {
-      clearTimeout(this.replTimer);
-      this.replTimer = -1;
+    this.dropRepl(tx);
+    L.i('REPLACE done ' + (tx === undefined ? '' : tx.state.summary()));
+    if (tx !== undefined) {
+      // 替换成功 = 这块槽确实是固件允许改写的普通表盘
+      this.memoAdd('own', tx.state.id);
     }
     this.onInstall(100, '表盘替换完成，请在手表上确认画面');
     this.onInstallDone(true, '表盘替换完成');
@@ -2959,11 +3283,7 @@ export class WatchLink {
     const tx = this.repl;
     if (tx !== undefined) {
       tx.state.cancel();
-      this.repl = undefined;
-      if (this.replTimer >= 0) {
-        clearTimeout(this.replTimer);
-        this.replTimer = -1;
-      }
+      this.dropRepl(tx);
       this.onInstallDone(false, '已取消表盘替换');
     }
   }

@@ -220,9 +220,92 @@ export class FaceReplaceState {
 }
 
 export class WatchfaceReplace {
+  /**
+   * 0x27/0x02 tag5 位 → 中文标签，与安卓 parseInstalledWatchfaces 的 statusLabel 一致：
+   * bit0 当前表盘、bit1 预置、bit3 可编辑、bit4 视频、bit5 照片、bit6 试用、bit7 万花筒。
+   */
+  static flagsLabel(item: WatchItem): string {
+    if (item.type !== 2 || item.rawType < 0) {
+      return '';
+    }
+    const t = item.rawType;
+    const out: string[] = [];
+    if ((t & TYPE_CURRENT) !== 0) {
+      out.push('当前表盘');
+    }
+    if ((t & TYPE_PRESET) !== 0) {
+      out.push('预置');
+    }
+    if ((t & TYPE_SUPPORT_DELETE) !== 0) {
+      out.push('可删除');
+    }
+    if ((t & TYPE_EDITABLE) !== 0) {
+      out.push('可编辑');
+    }
+    if ((t & TYPE_VIDEO) !== 0) {
+      out.push('视频');
+    }
+    if ((t & TYPE_PHOTO) !== 0) {
+      out.push('照片');
+    }
+    if ((t & TYPE_TRIAL) !== 0) {
+      out.push('试用');
+    }
+    if ((t & TYPE_KALEIDOSCOPE) !== 0) {
+      out.push('万花筒');
+    }
+    return out.join(' · ');
+  }
+
+  /**
+   * 列表角标用的短名。必须把「预置」和「普通（第三方）」分开：
+   * 预置槽固件一律回 100014 / need=0，混在一起显示会让人误以为能替换。
+   *
+   * ★ 实测这块表（鸿蒙 6.0.0.32+）的出厂预置表盘**不带** PRESET(0x02) 位，
+   * 只带 SUPPORT_DELETE(0x04)——它能删除，但改写成新版本会被固件拒绝。
+   * 所以预置只能靠两条辅助证据认：本 App 传过的（一定是第三方）、
+   * 以及真的被固件拒过的（记进 rejected）。
+   */
+  static kind(item: WatchItem): string {
+    if (item.type !== 2) {
+      return '';
+    }
+    if (item.rejected) {
+      return '预置表盘';
+    }
+    const t = item.rawType;
+    const expand = item.expandType;
+    if (t < 0) {
+      return '类型未读到';
+    }
+    if (expand > 0 || (t & (TYPE_VIDEO | TYPE_PHOTO)) !== 0) {
+      return (t & TYPE_VIDEO) !== 0 ? '视频表盘' : '相册表盘';
+    }
+    if ((t & TYPE_KALEIDOSCOPE) !== 0) {
+      return '万花筒';
+    }
+    if ((t & TYPE_PRESET) !== 0) {
+      return '预置表盘';
+    }
+    if ((t & TYPE_TRIAL) !== 0) {
+      return '试用表盘';
+    }
+    if (item.mine) {
+      return '第三方表盘';
+    }
+    if ((t & TYPE_CURRENT) !== 0) {
+      return '当前表盘';
+    }
+    return '普通表盘';
+  }
+
   /** 严格模式：对齐原版 FacePolicy.eligible */
   static isReplaceable(item: WatchItem): boolean {
     if (item.type !== 2) {
+      return false;
+    }
+    // 本表固件不标预置位，被拒过的槽一律按「受保护」处理
+    if (item.rejected) {
       return false;
     }
     const t = item.rawType;
@@ -242,28 +325,12 @@ export class WatchfaceReplace {
     return expand === -1 || expand === 0;
   }
 
-  /** 放宽模式：允许预置表盘当替换目标（是否同意仍由固件 need 决定） */
-  static isReplaceableLenient(item: WatchItem): boolean {
-    if (item.type !== 2) {
-      return false;
-    }
-    const t = item.rawType;
-    if (t < 0) {
-      return false;
-    }
-    if ((t & ~KNOWN_RAW_BITS) !== 0) {
-      return false;
-    }
-    if ((t & (TYPE_VIDEO | TYPE_PHOTO | TYPE_KALEIDOSCOPE)) !== 0) {
-      return false;
-    }
-    const expand = item.expandType;
-    return expand === -1 || expand === 0;
-  }
-
   static describe(item: WatchItem | undefined): string {
     if (item === undefined) {
       return '无效';
+    }
+    if (item.rejected) {
+      return '固件拒绝改写这块表盘槽（实测 100014 / need=0），是出厂预置表盘，不可选';
     }
     const t = item.rawType;
     if (t < 0) {
@@ -280,13 +347,16 @@ export class WatchfaceReplace {
       return '视频/相册表盘，不能替换';
     }
     if ((t & TYPE_PRESET) !== 0) {
-      return '预置表盘（替换需固件允许，可能失败）';
+      return '预置表盘，固件会直接拒绝改写（实测 100014 / need=0）';
     }
     if ((t & TYPE_TRIAL) !== 0) {
-      return '试用表盘，可能被固件拒绝';
+      return '试用表盘，固件会拒绝改写';
     }
     if ((t & TYPE_SUPPORT_DELETE) === 0) {
-      return '固件未标可删除，可能被拒绝';
+      return '固件未标「可删除」，不允许改写';
+    }
+    if (item.mine) {
+      return '第三方表盘（本工具传上去的），可替换';
     }
     return '普通表盘，可替换';
   }
@@ -329,5 +399,35 @@ export class WatchfaceReplace {
   static resourceIdOf(identifier: string): string {
     const i = identifier.indexOf('_');
     return i <= 0 ? identifier : identifier.substring(0, i);
+  }
+
+  /** 手表服务忙：安卓会重试一次、再重连一次（isRecoverableWatchBusyResult） */
+  static busyCode(code: number): boolean {
+    return code === 100004 || code === 10004 || code === 140004;
+  }
+
+  /** 该表盘已存在（预置/已传过）：安卓不报错，而是直接激活已存在的那一个 */
+  static existsCode(code: number): boolean {
+    return code === 100008 || code === 140008;
+  }
+
+  /** 固件错误码 → 人话，对应安卓 uploadErrorMessage + 本工程实测 */
+  static errorText(code: number): string {
+    if (WatchfaceReplace.busyCode(code)) {
+      return '手表表盘服务正忙（' + code + '），请稍等后刷新重试，或先删掉一个旧表盘';
+    }
+    if (WatchfaceReplace.existsCode(code)) {
+      return '该表盘在手表上已存在（' + code + '），改为直接启用它';
+    }
+    if (code === 140009) {
+      return '手表存储空间不足（140009）';
+    }
+    if (code === 100014 || code === 140014) {
+      return '固件拒绝操作这个表盘槽（' + code + '）：预置/受保护表盘不允许改写';
+    }
+    if (code === 100002 || code === 140002) {
+      return '手表拒绝该请求（' + code + '）';
+    }
+    return '手表返回错误码 ' + code;
   }
 }

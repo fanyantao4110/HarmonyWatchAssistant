@@ -134,22 +134,33 @@ export class WatchItem {
   version: string = '';
   details: string = '';
   status: string = '';
+  /** 表盘槽类型短名：当前表盘 / 预置表盘 / 试用表盘 / 视频表盘 / 相册表盘 / 万花筒 / 普通表盘 */
+  kind: string = '';
   current: boolean = false;
   preset: boolean = false;
   rawType: number = 0;
   expandType: number = 0;
+  /** 0x27/0x02 里 tag6/8/9 报的字节数（安卓当作 sizeBytes 用，不是 versionCode） */
+  size: number = 0;
+  /** 这块表盘是本 App 传上去的（本工具装的必然是第三方表盘） */
+  mine: boolean = false;
+  /** 固件实测拒绝改写它（100014 / need=0）：本表固件不给预置槽的 type 位，只能靠失败记忆 */
+  rejected: boolean = false;
 
   subOf(): string {
-    let s = 'v' + this.version;
-    if (this.details.length > 0) {
-      s += ' · ' + this.details;
+    const parts: string[] = [];
+    if (this.version.length > 0) {
+      parts.push('v' + this.version);
     }
-    return s;
+    if (this.details.length > 0) {
+      parts.push(this.details);
+    }
+    return parts.join(' · ');
   }
 
   badge(): string {
     if (this.type === 2) {
-      return this.current ? '当前' : (this.status.length > 0 ? this.status : '表盘');
+      return this.kind.length > 0 ? this.kind : '表盘';
     }
     return this.status.length > 0 ? this.status : '已安装';
   }

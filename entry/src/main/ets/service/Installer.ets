@@ -127,8 +127,30 @@ export class Installer {
         const name = HapInspector.randomFaceName(pack);
         const st = fs.statSync(pack.payloadPath);
         onProgress(80, '推送表盘文件…');
-        await WatchLink.I.installFile(pack.payloadPath, name, true);
-        done(true, '表盘已传输：' + U.humanSize(st.size));
+        // ★ 结论必须取自在途事务的 onInstallDone：installFile() 的 Promise
+        // 成功和失败都会 resolve，直接 done(true) 会把「手表拒绝安装包」报成成功。
+        const link = WatchLink.I;
+        const prevInstall = link.onInstall;
+        const prevDone = link.onInstallDone;
+        let ok = false;
+        let verdict = '';
+        link.onInstall = (pct: number, msg: string) => {
+          prevInstall(pct, msg);
+          onProgress(Math.min(99, 80 + Math.round(pct * 0.19)), '推送表盘文件…' + msg);
+        };
+        link.onInstallDone = (o: boolean, m: string) => {
+          prevDone(o, m);
+          ok = o;
+          verdict = m;
+        };
+        await link.installFile(pack.payloadPath, name, true);
+        link.onInstall = prevInstall;
+        link.onInstallDone = prevDone;
+        if (!ok) {
+          done(false, verdict.length > 0 ? verdict : '表盘传输失败');
+          return;
+        }
+        done(true, verdict.length > 0 ? verdict : ('表盘已传输：' + U.humanSize(st.size)));
         return;
       }
       if (direct) {

@@ -210,8 +210,10 @@ HarmonyWatchAssistant/
 ### 4. 列表
 
 - 应用：`129{ 130{ 3=名称, 4=版本, 5=大小, 6=包名, 9=versionCode, 13=type } }`；
-- 表盘：`129{ 130{ 3=资源ID, 4=版本, 5=标志位, 6/8/9=versionCode, 7=expandType } }`，
-  标志位 bit0=当前、bit1=预置、bit2=可编辑/可删除、bit3=视频、bit4=照片、bit5=试用、bit6=万花筒；
+- 表盘：`129{ 130{ 3=资源ID, 4=版本, 5=标志位, 6/8/9=**字节数**, 7=expandType } }`，
+  标志位 bit0=当前、bit1=预置、bit2=可删除、bit3=可编辑、bit4=视频、bit5=照片、bit6=试用、bit7=万花筒；
+  tag6/8/9 与安卓 `firstPresentInteger(6,8,9)` 一样按 **sizeBytes** 用，早期版本当 versionCode 显示是错的；
+  tag5 缺失一律记 `rawType=-1`（当 0 会被误判成"普通表盘"），判定直接否掉；
 - 中文名：列表回来后发 `39/6`，`tag1=2`（中文系统）/`1`（其它），`tag130{ 131{ 4=文件名 } ... }`，
   手表回 `130{ 131{ 4=文件名, 5=显示名 } }`，用于把列表标题换成中文表盘名。
 
@@ -234,10 +236,34 @@ HarmonyWatchAssistant/
 
 普通"新增表盘"在新固件会被授权/摘要校验拦掉，因此改为挑选手表上已登记且允许改写的普通表盘槽：
 
-1. 拉一次新鲜列表复核目标（版本必须未变、仍可替换）；
-2. `39/3 { 1=资源ID, 2=版本, 3=1 }` 申请替换，校验回包 `error=0` 且 `need=1`；
+1. 拉一次新鲜列表复核目标（版本必须未变、仍可替换），列表请求用 `39/2 {1=空, 6=2}`（普通列表是 `6=3`）；
+2. `39/3 { 1=资源ID, 2=新版本, 3=1 }` 申请替换，校验回包 `error=0` 且 `need=1`；
 3. 走 40 文件传输，载荷名 `资源ID_新版本`；
-4. 等 `39/5` 上报 + 列表出现新版本 + 原生结果，全部满足才判定成功。
+4. 等 `39/5` 上报（type=2 还要补一次后置 `39/3 op=1`）+ 后置操作之后**自己拉的那份列表**出现新版本
+   + 原生传输结果，全部满足才判定成功（对齐安卓 `onList(faces, generation, ownQuery)`）。
+
+界面入口：表盘管理 →「安装」→ 直接传输 / 替换法安装 两步选择 → 选 `.hwt` → 选槽位 → 确认后才开事务；
+进度浮层带「取消」，走 `cancelFaceReplace()` 静默回收事务。
+
+**预置表盘识别（实测）**：WATCH FIT 2（鸿蒙 6.0.0.32+）的出厂预置表盘**不带** bit1(0x02)，
+和真正的第三方槽一样只报 `0x04`（可删除），只有相册/视频表盘带 0x10/0x20 能认出来。
+所以单看标志位必然把预置当普通表盘，而固件对预置槽一律回 `need=0` / `100014`。
+本工程加了一层按设备分开的行为记忆（`face_own_<mac>` / `face_reject_<mac>`）：
+
+- 传输或替换成功 → 记为"第三方表盘（本工具传的）"，替换列表里排最前；
+- `need=0` 或 100014/140014 → 记为"预置表盘"，角标与替换列表都置灰并写明原因；
+- 表盘行菜单「这块不是预置表盘」可解除误判。
+
+列表副标题同时摊出原始 `type 0x..`，`face item ...` 逐条日志与安卓 `handleWatchfaceList` 对齐，
+便于继续收敛识别规则。
+
+### 6.1 0x28 注册被拒的恢复（对齐安卓）
+
+- `100008/140008`（表盘已存在）：不报错，改发 `39/3 op=1` 直接启用已有那份
+  （安卓 `activateExistingWatchfaceUpload`）；
+- `100004/10004/140004`（表盘服务忙）：等 800ms 原样重发一次再判失败（安卓 `recoverAfter100004`）；
+- 替换事务里 0x28 传完只是事务的一半，必须静默回收 Promise/兜底定时器
+  （`endUploadQuiet`），否则 120s 后会冒一句"手表长时间没有响应"把在等上报的事务判死。
 
 ### 7. 签名
 
@@ -275,7 +301,9 @@ HarmonyWatchAssistant/
 1. **签名需要自己的开发者账号**：本仓库不带任何 AGC 凭据，安装前必须登录自己的华为开发者账号（DevEco 账号或 AGC API 客户端）。AGC 上的调试证书必须与 `rawfile/wl_key.pem` 的私钥配对，否则手表会静默拒装——代码里已做公钥点比对与硬闸。
 2. **SPP 为主、GATT 兜底**：SPP 5 次重试仍失败时自动回退 `FE86/FE01/FE02` 低功耗通道；GATT 通道未在真机验证，若手表固件对 `writeWithoutResponse` 有限制可能仍需调整。
 3. **本工程 HAP 需要自己的签名配置**：`build-profile.json5` 的 `signingConfigs` 为空，本仓库产出 unsigned HAP，装手机需要自行在 DevEco 里配置签名（这不是手表包的签名，两套东西）。
-4. **表盘「替换法」暂不对外开放**：逻辑（`WatchfaceReplace.ets` + `WatchLink.startFaceReplace`）完整保留，但入口在 `AppManagerPage.chooseInstall` 里被注释掉，等 `.hwt` 端到端验证后再挂回来。
+4. **出厂预置表盘没有可靠标志位**：本表固件对预置槽只报 `0x04`（可删除），不打 `0x02`（预置），
+   因此第一次尝试替换预置表盘必然仍会失败一次（固件回 `need=0` / 100014）；失败后该槽会被记住并标成
+   "预置表盘"置灰，本 App 传过的表盘则直接标"第三方表盘"排在最前。详见第五章第 6 节。
 5. **签名产物落应用沙箱**：手机上没有静默写公共「下载」目录的 API（`Environment.getUserDownloadDir()` 在手机上抛 801、直写 `/storage/Users/currentUser/Download` 是 EPERM），所以签好的包留在 `files/signed/<bundle>_signed.hap`。
 6. **主题只跟随系统**：应用库右上角的外观切换入口、`Theme.mode()/setMode()` 与 `watch_theme` 偏好存储已全部删除，深浅色完全由系统决定（`EntryAbility.onConfigurationUpdate` 实时跟随）。
 4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
@@ -287,7 +315,8 @@ HarmonyWatchAssistant/
 
 ```
 > hvigor BUILD SUCCESSFUL
-产物 entry/build/default/outputs/default/entry-default-signed.hap（约 1.1 MB）
+产物 entry/build/default/outputs/default/entry-default-unsigned.hap（v1.2 / versionCode 120，约 1.37 MB）
 ArkTS 编译 0 error（仅保留 getContext 等官方弃用告警）
-实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2
+codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写法）
+实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2（鸿蒙 6.0.0.32+）
 ```

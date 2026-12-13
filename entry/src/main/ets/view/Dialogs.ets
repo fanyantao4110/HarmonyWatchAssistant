@@ -120,6 +120,9 @@ export struct ProgressOverlay {
   @Prop visible: boolean = false;
   @Prop pct: number = 0;
   @Prop message: string = '';
+  /** 表盘替换这类长事务给个「取消」，普通安装不显示 */
+  @Prop cancellable: boolean = false;
+  onCancel: () => void = () => {};
 
   build() {
     if (this.visible) {
@@ -131,6 +134,15 @@ export struct ProgressOverlay {
           Progress({ value: this.pct, total: 100, type: ProgressType.Linear })
             .width('100%').margin({ top: 14 }).color(Theme.blue())
           Text(this.pct + '%').fontSize(12).fontColor(Theme.tx2()).margin({ top: 6 })
+          if (this.cancellable) {
+            Text('取消').fontSize(14).fontWeight(FontWeight.Bold).fontColor(Theme.tx2())
+              .width('100%').height(40).textAlign(TextAlign.Center)
+              .borderRadius(12).backgroundColor(Theme.isDark() ? '#2C2C2E' : '#F2F2F7')
+              .margin({ top: 14 })
+              .onClick(() => {
+                this.onCancel();
+              })
+          }
         }
         .width(280).padding(20).backgroundColor(Theme.card()).borderRadius(18)
       }
@@ -160,11 +172,14 @@ export class ChoiceOption {
   title: string = '';
   desc: string = '';
   danger: boolean = false;
+  /** 只展示、不可点（替换法里用来看「为什么这块表盘不能选」） */
+  disabled: boolean = false;
 
-  constructor(title: string, desc: string, danger: boolean) {
+  constructor(title: string, desc: string, danger: boolean, disabled?: boolean) {
     this.title = title;
     this.desc = desc;
     this.danger = danger;
+    this.disabled = disabled === undefined ? false : disabled;
   }
 }
 
@@ -203,19 +218,25 @@ export struct ChoiceDialog {
             Row() {
               Column() {
                 Text(o.title).fontSize(15).fontWeight(FontWeight.Medium)
-                  .fontColor(o.danger ? '#E84026' : Theme.tx()).maxLines(1)
+                  .fontColor(o.disabled ? Theme.tx2() : (o.danger ? '#E84026' : Theme.tx())).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (o.desc.length > 0) {
-                  Text(o.desc).fontSize(11).fontColor(Theme.tx2()).margin({ top: 3 }).maxLines(1)
+                  Text(o.desc).fontSize(11).fontColor(Theme.tx2()).margin({ top: 3 }).maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-              Text('›').fontSize(18).fontColor(Theme.tx2()).margin({ left: 8 })
+              Text(o.disabled ? '✕' : '›').fontSize(18)
+                .fontColor(o.disabled ? '#8E8E93' : Theme.tx2()).margin({ left: 8 })
             }
             .width('100%').padding({ left: 16, right: 14, top: 12, bottom: 12 })
             .borderRadius(14)
             .backgroundColor(Theme.isDark() ? '#2C2C2E' : '#F2F2F7')
             .margin({ top: 8 })
+            .opacity(o.disabled ? 0.5 : 1)
             .onClick(() => {
+              if (o.disabled) {
+                return;
+              }
               this.controller.close();
               this.onPick(i);
             })
@@ -241,7 +262,10 @@ export struct TipDialog {
   title: string = '';
   message: string = '';
   okText: string = '知道了';
+  /** 非空时多一个次级按钮（替换法确认用），点它只关闭弹窗 */
+  cancelText: string = '';
   onOk: () => void = () => {};
+  onCancel: () => void = () => {};
 
   build() {
     Column() {
@@ -255,6 +279,15 @@ export struct TipDialog {
           this.controller.close();
           this.onOk();
         })
+      if (this.cancelText.length > 0) {
+        Text(this.cancelText).fontSize(15).fontColor(Theme.tx2())
+          .width('100%').height(44).textAlign(TextAlign.Center)
+          .margin({ top: 6 })
+          .onClick(() => {
+            this.controller.close();
+            this.onCancel();
+          })
+      }
     }
     .width('100%')
     .padding({ left: 22, right: 22, top: 22, bottom: 18 })
