@@ -14,7 +14,7 @@ const PERMS: Permissions[] = [
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     Store.init(this.context);
-    Theme.init(this.context);
+    Theme.apply(this.context);
     WatchLink.I.init(this.context);
     Installer.init(this.context);
     this.requestPerms();

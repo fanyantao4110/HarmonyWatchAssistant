@@ -72,8 +72,8 @@ HarmonyWatchAssistant/
         │   ├── entryability/EntryAbility.ets
         │   ├── common/
         │   │   ├── Const.ets           # 站点/接口/设备与分类映射/色板
-        │   │   ├── Models.ets          # AppItem / Pkg / WatchItem / DeviceRecord / ScanRow
-        │   │   ├── Theme.ets           # 跟随系统 / 白天 / 夜晚
+        │   │   ├── Models.ets          # AppItem / Pkg / WatchItem / DeviceRecord / ScanRow / HuaweiIdArg
+        │   │   ├── Theme.ets           # 深浅色，只跟随系统
         │   │   └── Util.ets            # 字节/十六进制/大小/缓冲转换
         │   ├── service/
         │   │   ├── Protocol.ets        # 0x5A 帧、CRC16、TLV、varint、分帧
@@ -117,7 +117,7 @@ HarmonyWatchAssistant/
 | --- | --- |
 | 底部 tab 必须用官方 HDS 沉浸光感 | `Index.ets` 使用 `@kit.UIDesignKit` 的 `HdsTabs` + `HdsTabsController`，`.barPosition(BarPosition.End)` + `.barOverlap(true)` + `.barFloatingStyle({ barBottomMargin: 14, barSideMargin: 20, systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE } })`，没有任何自绘 tab 栏 |
 | 禁止 router | 全工程仅用 `Navigation` + `NavPathStack`（`@Provide('navStack')` / `@Consume('navStack')`），页面通过 `pushPathByName` 跳转，`pageMap` 统一分发 |
-| 主题跟随/白天/夜晚 | `Theme` 通过 `AppStorage` 的 `dark` 驱动（`@StorageLink('dark')`），三处入口（应用库右上角、详情页右上角、我的页分段）都会立即生效 |
+| 深浅色只跟随系统 | `Theme.apply()` 读 `resourceManager` 的 colorMode 写进 `AppStorage` 的 `dark`（页面用 `@StorageLink('dark')` 重绘），`EntryAbility.onConfigurationUpdate` 让系统切换即时生效；应用内不做任何主题切换入口 |
 
 ---
 
@@ -277,7 +277,7 @@ HarmonyWatchAssistant/
 3. **本工程 HAP 需要自己的签名配置**：`build-profile.json5` 的 `signingConfigs` 为空，本仓库产出 unsigned HAP，装手机需要自行在 DevEco 里配置签名（这不是手表包的签名，两套东西）。
 4. **表盘「替换法」暂不对外开放**：逻辑（`WatchfaceReplace.ets` + `WatchLink.startFaceReplace`）完整保留，但入口在 `AppManagerPage.chooseInstall` 里被注释掉，等 `.hwt` 端到端验证后再挂回来。
 5. **签名产物落应用沙箱**：手机上没有静默写公共「下载」目录的 API（`Environment.getUserDownloadDir()` 在手机上抛 801、直写 `/storage/Users/currentUser/Download` 是 EPERM），所以签好的包留在 `files/signed/<bundle>_signed.hap`。
-6. **主题只跟随系统**：`Theme.mode()` 恒为 `SYSTEM`，不再提供手动切换。
+6. **主题只跟随系统**：应用库右上角的外观切换入口、`Theme.mode()/setMode()` 与 `watch_theme` 偏好存储已全部删除，深浅色完全由系统决定（`EntryAbility.onConfigurationUpdate` 实时跟随）。
 4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
 5. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
 

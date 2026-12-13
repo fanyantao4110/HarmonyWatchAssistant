@@ -1,44 +1,15 @@
-import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { K } from './Const';
 
 /**
- * 主题：跟随系统 / 白天 / 夜晚，与 Android 版 Theme.java 一致。
+ * 主题：只跟随系统深浅色，不提供任何手动切换入口。
  * 通过 AppStorage 的 'dark' 驱动全局重绘，不使用 router。
  */
 export class Theme {
-  static readonly SYSTEM: number = 0;
-  static readonly DAY: number = 1;
-  static readonly NIGHT: number = 2;
-  private static prefs: preferences.Preferences | undefined = undefined;
-
-  static init(ctx: common.UIAbilityContext | common.Context): void {
-    Theme.prefs = preferences.getPreferencesSync(ctx, { name: 'watch_theme' });
-    Theme.apply(ctx);
-  }
-
-  /** 只跟随系统：不再提供手动切换（产品决定） */
-  static mode(): number {
-    return Theme.SYSTEM;
-  }
-
-  /** 保留接口兼容旧调用，实际一律回到跟随系统 */
-  static setMode(ctx: common.Context, m: number): void {
-    Theme.apply(ctx);
-  }
-
   static apply(ctx: common.Context): void {
-    const m = Theme.mode();
-    let dark = false;
-    if (m === Theme.DAY) {
-      dark = false;
-    } else if (m === Theme.NIGHT) {
-      dark = true;
-    } else {
-      dark = Theme.systemDark(ctx);
-    }
+    const dark = Theme.systemDark(ctx);
     AppStorage.setOrCreate('dark', dark);
     Theme.paintWindow(ctx, dark);
   }

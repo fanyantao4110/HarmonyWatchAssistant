@@ -108,19 +108,6 @@ export struct StoreTab {
             Text('应用').fontSize(34).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
             Text('为你的智能手表精选').fontSize(17).fontColor(Theme.tx2()).margin({ top: 4 })
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Image($r('app.media.ic_theme')).width(22).height(22)
-            .width(44).height(44).padding(10).borderRadius(20).backgroundColor(Theme.card())
-            .onClick(() => {
-              this.getUIContext().showActionSheet({
-                title: '外观',
-                message: Theme.mode() === 0 ? '当前：跟随系统' : (Theme.mode() === 1 ? '当前：日间' : '当前：夜间'),
-                sheets: [
-                  { title: '跟随系统', action: () => { Theme.setMode(getContext(this), 0); } },
-                  { title: '日间', action: () => { Theme.setMode(getContext(this), 1); } },
-                  { title: '夜间', action: () => { Theme.setMode(getContext(this), 2); } }
-                ]
-              });
-            })
         }
         .width('100%').padding({ left: 24, right: 24, top: 24, bottom: 16 })
 
