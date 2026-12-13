@@ -1,0 +1,12 @@
+{
+  "color": [
+    { "name": "bg", "value": "#000000" },
+    { "name": "card", "value": "#1C1C1E" },
+    { "name": "tx", "value": "#FFFFFF" },
+    { "name": "tx2", "value": "#8E8E93" },
+    { "name": "line", "value": "#2C2C2E" },
+    { "name": "blue", "value": "#0A84FF" },
+    { "name": "orange", "value": "#FF9F0A" },
+    { "name": "seg", "value": "#2C2C2E" }
+  ]
+}

@@ -39,7 +39,14 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    // 窗口一建好就进入沉浸式，避免切深色时顶部/底部露白边
+    // 窗口一建好就把底色刷成主题色：启动窗口的底色走的是 $color:bg（深色下已是黑色），
+    // 但真窗口默认还是白的，Theme.apply 里的 getLastWindow 是异步的，
+    // 首帧之前会闪一下白，所以这里先拿同步句柄刷一次，再走异步兜底。
+    try {
+      Theme.paint(windowStage.getMainWindowSync(), Theme.systemDark(this.context));
+    } catch (e) {
+      hilog.warn(0x0000, 'WL', 'sync paint failed: %{public}s', (e as Error).message);
+    }
     windowStage.getMainWindow().then((win: window.Window) => {
       win.setWindowLayoutFullScreen(false).catch(() => {});
       Theme.apply(this.context);

@@ -113,9 +113,13 @@ struct Index {
       .barFloatingStyle({
         barBottomMargin: 14,
         barSideMargin: 20,
+        // 写死沉浸光感 + 精美（强效）档，不再跟随系统：
+        // 官方 hdsMaterial.MaterialLevel 四档 = EXQUISITE(精美/强效) / GENTLE(轻柔) / SMOOTH(流畅) / ADAPTIVE(自适应)，
+        // MaterialType.ADAPTIVE 也是「跟随系统材质策略」，所以两个都换成显式值。
+        // 代价：低算力设备上可能更吃 GPU（官方提示可能卡顿/发热），材质不支持的机器设了也不生效。
         systemMaterialEffect: {
-          materialType: hdsMaterial.MaterialType.ADAPTIVE,
-          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+          materialType: hdsMaterial.MaterialType.IMMERSIVE,
+          materialLevel: hdsMaterial.MaterialLevel.EXQUISITE
         }
       })
       .onChange((index: number) => {

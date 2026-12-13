@@ -115,9 +115,10 @@ HarmonyWatchAssistant/
 
 | 要求 | 实现 |
 | --- | --- |
-| 底部 tab 必须用官方 HDS 沉浸光感 | `Index.ets` 使用 `@kit.UIDesignKit` 的 `HdsTabs` + `HdsTabsController`，`.barPosition(BarPosition.End)` + `.barOverlap(true)` + `.barFloatingStyle({ barBottomMargin: 14, barSideMargin: 20, systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE } })`，没有任何自绘 tab 栏 |
+| 底部 tab 必须用官方 HDS 沉浸光感 | `Index.ets` 使用 `@kit.UIDesignKit` 的 `HdsTabs` + `HdsTabsController`，`.barPosition(BarPosition.End)` + `.barOverlap(true)` + `.barFloatingStyle({ barBottomMargin: 14, barSideMargin: 20, systemMaterialEffect: { materialType: hdsMaterial.MaterialType.IMMERSIVE, materialLevel: hdsMaterial.MaterialLevel.EXQUISITE } })`，没有任何自绘 tab 栏。材质档位不再交给系统：官方 `hdsMaterial.MaterialLevel` 四档为 EXQUISITE（精美/强效，完整光效）/ GENTLE（轻柔）/ SMOOTH（流畅）/ ADAPTIVE（自适应），`MaterialType.ADAPTIVE` 同样是「跟随系统材质策略」，所以 type 写死 `IMMERSIVE`、level 写死 `EXQUISITE`。代价见第七章第 7 条 |
 | 禁止 router | 全工程仅用 `Navigation` + `NavPathStack`（`@Provide('navStack')` / `@Consume('navStack')`），页面通过 `pushPathByName` 跳转，`pageMap` 统一分发 |
 | 深浅色只跟随系统 | `Theme.apply()` 读 `resourceManager` 的 colorMode 写进 `AppStorage` 的 `dark`（页面用 `@StorageLink('dark')` 重绘），`EntryAbility.onConfigurationUpdate` 让系统切换即时生效；应用内不做任何主题切换入口 |
+| 深色启动不闪白 | 启动窗口是系统画的，JS 还没跑，只能靠资源限定符：新增 `entry/src/main/resources/dark/element/color.json`，把 `bg/card/tx/tx2/line/blue/orange/seg` 整套刷成深色值，`module.json5` 的 `startWindowBackground: "$color:bg"` 在深色下即为纯黑。真窗口底色在 `onWindowStageCreate` 里用 `getMainWindowSync()` 同步调 `Theme.paint()` 抢在首帧前刷好（`getLastWindow` 是异步的，会闪白），`Theme.paintWindow()` 保留作异步兜底 |
 
 ---
 
@@ -306,8 +307,9 @@ HarmonyWatchAssistant/
    "预置表盘"置灰，本 App 传过的表盘则直接标"第三方表盘"排在最前。详见第五章第 6 节。
 5. **签名产物落应用沙箱**：手机上没有静默写公共「下载」目录的 API（`Environment.getUserDownloadDir()` 在手机上抛 801、直写 `/storage/Users/currentUser/Download` 是 EPERM），所以签好的包留在 `files/signed/<bundle>_signed.hap`。
 6. **主题只跟随系统**：应用库右上角的外观切换入口、`Theme.mode()/setMode()` 与 `watch_theme` 偏好存储已全部删除，深浅色完全由系统决定（`EntryAbility.onConfigurationUpdate` 实时跟随）。
-4. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
-5. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
+7. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
+8. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
+9. **底部 tab 写死强效材质**：官方推荐低算力机型用 `ADAPTIVE` 自适应以免卡顿发热，这里按需求固定 `IMMERSIVE + EXQUISITE`——低端机上可能更吃 GPU，且用户「设置 → 桌面和个性化 → 沉浸光感」选弱档时最终观感仍会被系统收敛；不支持沉浸材质的设备设了不报错也不生效。
 
 ---
 
@@ -315,8 +317,10 @@ HarmonyWatchAssistant/
 
 ```
 > hvigor BUILD SUCCESSFUL
-产物 entry/build/default/outputs/default/entry-default-unsigned.hap（v1.2 / versionCode 120，约 1.37 MB）
+产物 entry/build/default/outputs/default/entry-default-unsigned.hap（v1.2 / versionCode 120，1437866 B）
 ArkTS 编译 0 error（仅保留 getContext 等官方弃用告警）
 codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写法）
+深色模式这轮：新增 resources/dark/element/color.json 后 HAP 内 resources.index 由 2841 B 增至 2997 B（8 个深色色值已打进包）；
+本轮改动文件 Theme.ets / EntryAbility.ets / Index.ets 单独跑 codelinter → No defects found
 实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2（鸿蒙 6.0.0.32+）
 ```

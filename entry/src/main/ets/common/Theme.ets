@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { K } from './Const';
+import { L } from './Log';
 
 /**
  * 主题：只跟随系统深浅色，不提供任何手动切换入口。
@@ -29,19 +30,30 @@ export class Theme {
     }
   }
 
-  /** 窗口底色跟着主题走，否则切夜间时启动瞬间会闪一下白 */
+  /**
+   * 窗口底色跟着主题走，否则切夜间时启动瞬间会闪一下白。
+   * 传进来的窗口必须是已经建好的（getMainWindowSync / getLastWindow），
+   * 这样首帧之前就能刷上底色。
+   */
+  static paint(win: window.Window, dark: boolean): void {
+    const bg = dark ? K.D_BG : K.BG;
+    win.setWindowBackgroundColor(bg);
+    // 深色下的顶部/底部白边来自系统栏自己的底色，直接把两条系统栏刷成主题底色，
+    // 不用沉浸式全屏（全屏会让页面内容顶到状态栏里、标题和时钟打架）。
+    win.setWindowLayoutFullScreen(false).catch(() => {});
+    win.setWindowSystemBarProperties({
+      statusBarColor: bg,
+      navigationBarColor: bg,
+      statusBarContentColor: dark ? '#FFFFFF' : '#000000',
+      navigationBarContentColor: dark ? '#FFFFFF' : '#000000'
+    }).catch((e: Error) => {
+      L.w('paint bar fail: ' + e.message);
+    });
+  }
+
   static paintWindow(ctx: common.Context, dark: boolean): void {
     window.getLastWindow(ctx).then((win: window.Window) => {
-      win.setWindowBackgroundColor(dark ? K.D_BG : K.BG);
-      // 深色下的顶部/底部白边来自系统栏自己的底色，直接把两条系统栏刷成主题底色，
-      // 不用沉浸式全屏（全屏会让页面内容顶到状态栏里、标题和时钟打架）。
-      win.setWindowLayoutFullScreen(false).catch(() => {});
-      win.setWindowSystemBarProperties({
-        statusBarColor: dark ? K.D_BG : K.BG,
-        navigationBarColor: dark ? K.D_BG : K.BG,
-        statusBarContentColor: dark ? '#FFFFFF' : '#000000',
-        navigationBarContentColor: dark ? '#FFFFFF' : '#000000'
-      }).catch(() => {});
+      Theme.paint(win, dark);
     }).catch(() => {
       // 拿不到窗口就算了
     });
