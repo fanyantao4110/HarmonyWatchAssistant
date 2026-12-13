@@ -105,16 +105,14 @@ interface ProvisionInfo {
   provisionFileUrl?: string;
 }
 
-class CertAddBody {
-  certName: string = '';
-  certType: string = '1';
-  csr: string = '';
-  reqSource: string = 'IDE';
-
-  constructor(name: string, csr: string) {
-    this.certName = name;
-    this.csr = csr;
-  }
+/** 申请证书的单次结果 */
+class CertAddResp {
+  /** 云端给的证书 id，空串表示没拿到 */
+  id: string = '';
+  /** 业务/网络错误文案，空串表示成功 */
+  err: string = '';
+  /** 原始响应（截断前用于日志） */
+  txt: string = '';
 }
 
 export class Agc {
@@ -454,7 +452,6 @@ export class Agc {
       }
     }
     L.i('agc cert list len=' + txt.length);
-    const out: CertItem[] = [];
     try {
       const root = JSON.parse(txt) as Record<string, Object>;
       const err = Agc.retError(root);
@@ -462,29 +459,52 @@ export class Agc {
         L.w('cert list biz error: ' + err);
         return [];
       }
-      let v = root['list'];
-      if (v === undefined) {
-        v = root['certList'];
+      const out = Agc.certArray(root);
+      // 空列表必须留下响应原文，否则「明明有证书却读不出来」这种问题只能靠猜
+      if (out.length === 0) {
+        L.i('cert list empty, head=' + txt.substring(0, 300));
       }
-      if (v === undefined) {
-        v = root['certificateList'];
+      return out;
+    } catch (e) {
+      L.w('cert list parse fail: ' + (e as Error).message);
+    }
+    return [];
+  }
+
+  /** 证书数组在各家接口里的键名不统一，逐个形状试 */
+  private static certArray(root: Record<string, Object>): CertItem[] {
+    const keys: string[] = ['list', 'certList', 'certificateList', 'records', 'rows', 'result'];
+    const scopes: Array<Record<string, Object>> = [root];
+    const d = root['data'];
+    if (d !== undefined && d !== null) {
+      if (Array.isArray(d)) {
+        return d as CertItem[];
       }
-      if (v === undefined && root['data'] !== undefined) {
-        const d = root['data'] as Record<string, Object>;
-        v = d['certList'] === undefined ? d['list'] : d['certList'];
-      }
-      if (v === undefined) {
-        v = root['list'];
-      }
-      if (v !== undefined) {
-        for (const it of v as CertItem[]) {
-          out.push(it);
+      scopes.push(d as Record<string, Object>);
+    }
+    for (const s of scopes) {
+      for (const k of keys) {
+        const v = s[k];
+        if (Array.isArray(v)) {
+          return v as CertItem[];
         }
       }
-    } catch (e) {
-      L.w('cert list parse fail');
     }
-    return out;
+    return [];
+  }
+
+  /** 证书过期时间（毫秒）；读不到返回 0 当作不过期。云端可能给秒，也可能给日期串 */
+  private static expireOf(c: CertItem): number {
+    const raw = c.expireTime === undefined ? '' : String(c.expireTime);
+    if (raw.length === 0) {
+      return 0;
+    }
+    const n = Number(raw);
+    if (!isNaN(n) && n > 0) {
+      return n > 100000000000 ? n : n * 1000;
+    }
+    const t = Date.parse(raw);
+    return isNaN(t) ? 0 : t;
   }
 
   /** 内置 CSR 对应的 EC 公钥点（04||X||Y，65 字节）；CSR 与 wl_key.pem 是同一对密钥 */
@@ -591,114 +611,224 @@ export class Agc {
    * 我们拿不到它们的私钥。用它们的 Profile 签出来的包，CMS 签名验不过，
    * 手表安装阶段能过、随后静默回滚——就是「图标不落地」的根因。
    * 安卓版 ensureDebugCert 就是这么做的（逐张下载证书比对 EC 公钥点），这里照抄。
+   *
+   * 账号里一张证书都没有、或者有一堆但没有内置那张，都走同一条路：
+   * 拿内置 CSR 现申请一张（两条通道都试）；云端回「已有相同公钥的证书」也当成功处理，
+   * 回列表把那张认领回来，而不是把签名整个搞失败。
    */
   static async ensureCert(): Promise<string> {
     const mine = Agc.myPoint();
     const saved = Store.agcGet('cert_id', '');
     const list = await Agc.listCerts();
-    if (mine !== undefined) {
-      // 两轮：先看上次存的那张，再扫其余
-      for (let pass = 0; pass < 2; pass++) {
-        for (const c of list) {
-          const id = c.id === undefined ? c.certId : c.id;
-          if (id === undefined || id.length === 0) {
-            continue;
-          }
-          // 只有调试证书(type=1)才能配调试 Profile，
-          // 复用发布证书会报 the provisionType does not match the certType
-          const t = c.certType !== undefined ? c.certType : c.type;
-          const ctype = t === undefined ? -1 : Number(t);
-          if (ctype !== 1) {
-            continue;
-          }
-          const isSaved = saved.length > 0 && id === saved;
-          if ((pass === 0) !== isSaved) {
-            continue;
-          }
-          const nm = c.certName === undefined ? (c.name === undefined ? '' : c.name) : c.certName;
-          const match = await Agc.certMatches(c, mine);
-          L.i('cert ' + nm + '/' + id + ' 公钥配对=' + match);
-          if (!match) {
-            continue;
-          }
-          Store.agcPut('cert_id', id);
-          L.i('cert 复用配对证书 id=' + id);
-          return id;
-        }
-      }
-      L.w('cert 列表里没有与内置私钥配对的调试证书，准备新建 (' + list.length + ' 张)');
-    } else {
-      L.w('cert 读不到内置公钥点，只能盲选第一张调试证书');
+    L.i('cert 账号共 ' + list.length + ' 张证书，内置公钥点=' + (mine === undefined ? 'null' : 'ok'));
+    const hit = await Agc.pickCert(list, mine, saved);
+    if (hit.length > 0) {
+      return hit;
     }
-    // 没有配对证书 → 用内置 CSR 申请一张调试证书
+    // 没有内置调试证书 → 自动申请一张
     const name = 'wl_dbg_' + Math.floor(Math.random() * 9000 + 1000);
-    const body = JSON.stringify(new CertAddBody(name, Agc.CSR));
-    let txt = '';
-    let err = '';
-    if (Agc.isDevMode()) {
-      try {
-        txt = await Agc.call(Agc.DEV_CERT_ADD, body, http.RequestMethod.POST, true);
-        err = Agc.retError(JSON.parse(txt) as Record<string, Object>);
-      } catch (e) {
-        err = (e as Error).message;
+    const dev = Agc.isDevMode();
+    const paths: string[] = dev ? [Agc.DEV_CERT_ADD, '/api/publish/v3/cert']
+      : ['/api/publish/v3/cert', Agc.DEV_CERT_ADD];
+    let best = new CertAddResp();
+    const errs: string[] = [];
+    for (let i = 0; i < paths.length; i++) {
+      const r = await Agc.addCert(paths[i], name, i === 0 ? dev : !dev);
+      L.i('cert add ' + paths[i] + ' err=' + r.err + ' txt=' + r.txt.substring(0, 160));
+      if (r.err.length === 0 && r.txt.length > 0) {
+        best = r;
+        break;
+      }
+      errs.push(paths[i] + '：' + (r.err.length > 0 ? r.err : '空响应'));
+      if (best.err.length === 0) {
+        best = r;
       }
     }
-    if (txt.length === 0 || err.length > 0) {
-      try {
-        txt = await Agc.call('/api/publish/v3/cert', body, http.RequestMethod.POST, true);
-        err = Agc.retError(JSON.parse(txt) as Record<string, Object>);
-      } catch (e) {
-        err = (e as Error).message;
+    if (best.err.length > 0) {
+      // 两条通道的原文都摊出来，否则用户只能看到一句没头没尾的「签名失败」
+      const detail = errs.join(' / ');
+      if (Agc.sameKeyError(best.err)) {
+        const claimed = await Agc.claimSameKey(mine, name);
+        if (claimed.length > 0) {
+          return claimed;
+        }
+        throw new Error('账号里已有同公钥的调试证书，但列表里认不出来。' +
+          '请到 AGC 控制台 → 证书 确认可用的调试证书，或稍后重试（' + detail + '）');
       }
-    }
-    L.i('cert add resp err=' + err + ' txt=' + txt.substring(0, 160));
-    if (err.length > 0) {
-      if (err.includes('exceeds limit') || err.includes('204144856')) {
-        throw new Error('申请调试证书失败：账号调试证书数量已达上限，请到 AGC 控制台删除不用的证书后重试');
+      if (best.err.includes('exceeds limit') || best.err.includes('204144856')) {
+        throw new Error('申请调试证书失败：账号调试证书数量已达上限，请到 AGC 控制台 → 证书、APP ID 和 Profile → 证书'
+          + ' 删除不用的证书后重试（' + detail + '）');
       }
-      if (err.includes('public key')) {
-        throw new Error('申请调试证书失败：账号里已有相同公钥的证书（' + err + '）');
-      }
-      throw new Error('申请调试证书失败：' + err);
+      throw new Error('申请调试证书失败：' + detail);
     }
     // 优先用 add 响应里给的 certInfo.id —— 不能直接拿列表第一张！
     // 列表里混着发布证书/别人的证书，取错会报
     // "the provisionType does not match the certType"。
-    let newId = '';
-    try {
-      const root = JSON.parse(txt) as Record<string, Object>;
-      const ci = root['certInfo'];
-      const src = ci === undefined ? root : (ci as Record<string, Object>);
-      if (src['id'] !== undefined) {
-        newId = String(src['id']);
-      } else if (src['certId'] !== undefined) {
-        newId = String(src['certId']);
-      }
-    } catch (e) {
-      L.w('cert add resp parse fail: ' + (e as Error).message);
-    }
+    let newId = best.id;
     if (newId.length === 0) {
       // 响应里没给 id：回查列表，按证书名 + type=1 精确匹配
-      const again = await Agc.listCerts();
-      for (const c of again) {
-        const id = c.id === undefined ? c.certId : c.id;
-        if (id === undefined || id.length === 0) {
+      newId = await Agc.findCertByName(name);
+    }
+    if (newId.length === 0) {
+      throw new Error('证书已提交申请，但拿不到证书 id：' + best.txt.substring(0, 200));
+    }
+    Store.agcPut('cert_id', newId);
+    L.i('cert created id=' + newId + ' name=' + name);
+    return newId;
+  }
+
+  /**
+   * 在列表里挑内置那张：只认 type=1（调试证书）、未过期、公钥与内置私钥配对的。
+   * 两轮：先看上次存下的 cert_id，再扫其余。
+   */
+  private static async pickCert(list: CertItem[], mine: Uint8Array | undefined, saved: string): Promise<string> {
+    if (mine === undefined) {
+      // 读不到内置公钥点：至少把还在列表里的老 cert_id 接着用，别白建一张占配额
+      for (const c of list) {
+        const id = Agc.certIdOf(c);
+        if (id.length === 0 || id !== saved || Agc.certTypeOf(c) !== 1 || Agc.certExpired(c)) {
           continue;
         }
-        const t = c.certType !== undefined ? c.certType : c.type;
-        const nm = c.certName === undefined ? (c.name === undefined ? '' : c.name) : c.certName;
-        if (t !== undefined && Number(t) === 1 && nm === name) {
-          newId = id;
-          break;
+        L.i('cert 读不到内置公钥点，沿用上次那张 id=' + id);
+        return id;
+      }
+      return '';
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (const c of list) {
+        const id = Agc.certIdOf(c);
+        if (id.length === 0) {
+          continue;
         }
+        // 只有调试证书(type=1)才能配调试 Profile，
+        // 复用发布证书会报 the provisionType does not match the certType
+        if (Agc.certTypeOf(c) !== 1) {
+          continue;
+        }
+        if (Agc.certExpired(c)) {
+          L.i('跳过已过期证书 ' + Agc.certNameOf(c) + '/' + id);
+          continue;
+        }
+        const isSaved = saved.length > 0 && id === saved;
+        if ((pass === 0) !== isSaved) {
+          continue;
+        }
+        const nm = Agc.certNameOf(c);
+        const match = await Agc.certMatches(c, mine);
+        L.i('cert ' + nm + '/' + id + ' 公钥配对=' + match);
+        if (!match) {
+          continue;
+        }
+        Store.agcPut('cert_id', id);
+        L.i('cert 复用配对证书 id=' + id);
+        return id;
       }
     }
-    if (newId.length > 0) {
-      Store.agcPut('cert_id', newId);
-      L.i('cert created id=' + newId + ' name=' + name);
-      return newId;
+    L.w('cert 列表里没有与内置私钥配对的调试证书，准备新建 (' + list.length + ' 张)');
+    return '';
+  }
+
+  /** 申请一张调试证书。dev=true 走 cps 通道（certType 字符串 + reqSource=IDE），false 走 SA 通道（certType 数字） */
+  private static async addCert(path: string, name: string, dev: boolean): Promise<CertAddResp> {
+    const out = new CertAddResp();
+    const body = dev
+      ? JSON.stringify({ certName: name, certType: '1', csr: Agc.CSR, reqSource: 'IDE' })
+      : JSON.stringify({ certName: name, certType: 1, csr: Agc.CSR });
+    let txt = '';
+    try {
+      txt = await Agc.call(path, body, http.RequestMethod.POST, true);
+    } catch (e) {
+      out.err = (e as Error).message;
+      return out;
     }
-    throw new Error('申请调试证书失败：' + txt.substring(0, 200));
+    out.txt = txt;
+    let root: Record<string, Object>;
+    try {
+      root = JSON.parse(txt) as Record<string, Object>;
+    } catch (e) {
+      out.err = '响应不是 JSON';
+      return out;
+    }
+    out.err = Agc.retError(root);
+    if (out.err.length > 0) {
+      return out;
+    }
+    const ci = root['certInfo'] === undefined ? root : (root['certInfo'] as Record<string, Object>);
+    const id = ci['id'] === undefined ? (ci['certId'] === undefined ? '' : String(ci['certId'])) : String(ci['id']);
+    out.id = id === 'undefined' ? '' : id;
+    return out;
+  }
+
+  /** 云端「账号里已有相同公钥证书」这类提示 */
+  private static sameKeyError(err: string): boolean {
+    return err.includes('public key') || err.includes('duplicate') || err.includes('已存在');
+  }
+
+  /**
+   * 云端说已有同公钥证书：CSR 是固定的，那张必然是内置密钥建的证书，
+   * 重新拉列表按公钥认领；比对不了就退一步认领名字为 wl_dbg_* 的调试证书
+   * （这名字只有本 App / 原版腕连会建），最终仍有 Profile 公钥硬闸兜底。
+   */
+  private static async claimSameKey(mine: Uint8Array | undefined, name: string): Promise<string> {
+    const again = await Agc.listCerts();
+    const byKey = await Agc.pickCert(again, mine, '');
+    if (byKey.length > 0) {
+      return byKey;
+    }
+    let fallback = '';
+    for (const c of again) {
+      const nm = Agc.certNameOf(c);
+      if (Agc.certTypeOf(c) !== 1 || Agc.certExpired(c)) {
+        continue;
+      }
+      const id = Agc.certIdOf(c);
+      if (id.length === 0) {
+        continue;
+      }
+      if (nm === name) {
+        fallback = id;
+        break;
+      }
+      if (nm.startsWith('wl_dbg_') && fallback.length === 0) {
+        fallback = id;
+      }
+    }
+    if (fallback.length > 0) {
+      Store.agcPut('cert_id', fallback);
+      L.i('cert 认领同公钥内置证书 id=' + fallback);
+    }
+    return fallback;
+  }
+
+  /** add 响应没给 id 时按证书名回查列表 */
+  private static async findCertByName(name: string): Promise<string> {
+    for (const c of await Agc.listCerts()) {
+      if (Agc.certTypeOf(c) === 1 && Agc.certNameOf(c) === name) {
+        return Agc.certIdOf(c);
+      }
+    }
+    return '';
+  }
+
+  private static certIdOf(c: CertItem): string {
+    const id = c.id === undefined ? c.certId : c.id;
+    return id === undefined ? '' : String(id);
+  }
+
+  private static certNameOf(c: CertItem): string {
+    const nm = c.certName === undefined ? c.name : c.certName;
+    return nm === undefined ? '' : String(nm);
+  }
+
+  /** 1=调试证书；读不到返回 -1 */
+  private static certTypeOf(c: CertItem): number {
+    const t = c.certType === undefined ? c.type : c.certType;
+    return t === undefined ? -1 : Number(t);
+  }
+
+  private static certExpired(c: CertItem): boolean {
+    const e = Agc.expireOf(c);
+    return e > 0 && e < Date.now();
   }
 
   private static isDevMode(): boolean {
@@ -908,17 +1038,40 @@ export class Agc {
       throw new Error('还没有登录开发者账号（我的 → 开发者账号 → 登录 DevEco 账号）');
     }
     const deviceId = await Agc.ensureDevice(udid, watchName);
-    const certId = await Agc.ensureCert();
     let appId = '';
     if (!Agc.isDevMode()) {
       appId = await Agc.ensureApp(bundle, appName);
     }
-    const name = 'wl_' + bundle.replaceAll('.', '_') + '_' + Date.now().toString().substring(6);
-    const p7b = await Agc.createProfile(appId, certId, deviceId, bundle, name);
-    // 落地前的最后一道闸：Profile 里的开发证书公钥必须等于内置私钥。
-    // 不等就说明选错了证书，签出来的包手表 100% 静默拒装，别浪费一次蓝牙上传。
-    Agc.assertProfileKeyMatches(p7b);
-    return p7b;
+    // 证书 + Profile 一起重试一次：账号里那张内置证书可能已经被删掉/过期/换了，
+    // 落盘的老 cert_id 会让 Profile 一路签错证书，最后被公钥硬闸拦下。
+    // 与其把「去 AGC 控制台手动处理」甩给用户，不如清掉记录重新申请一张。
+    let last: Error | undefined = undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const certId = await Agc.ensureCert();
+      const name = 'wl_' + bundle.replaceAll('.', '_') + '_' + Date.now().toString().substring(6);
+      try {
+        const p7b = await Agc.createProfile(appId, certId, deviceId, bundle, name);
+        // 落地前的最后一道闸：Profile 里的开发证书公钥必须等于内置私钥。
+        // 不等就说明选错了证书，签出来的包手表 100% 静默拒装，别浪费一次蓝牙上传。
+        Agc.assertProfileKeyMatches(p7b);
+        return p7b;
+      } catch (e) {
+        last = e as Error;
+        L.w('provision 第 ' + (attempt + 1) + ' 次失败: ' + last.message);
+        if (attempt === 1 || !Agc.certProblem(last.message)) {
+          throw last;
+        }
+        Store.agcRemove('cert_id');
+        L.i('provision 清掉 cert_id 重新申请证书');
+      }
+    }
+    throw last === undefined ? new Error('申请 Profile 失败') : last;
+  }
+
+  /** 这条错误是不是「证书/Profile 选错了」这类、换个证书重跑就有救的 */
+  private static certProblem(msg: string): boolean {
+    return msg.includes('不配对') || msg.includes('provisionType') || msg.includes('certType')
+      || msg.includes('证书') || msg.includes('certificate') || msg.includes('Profile 失败');
   }
 
   private static assertProfileKeyMatches(p7b: Uint8Array): void {
@@ -951,7 +1104,7 @@ export class Agc {
       L.e('profile 证书公钥与内置私钥不配对！证书点=' +
         (pt === undefined ? 'null' : U.hex(pt).substring(0, 16)));
       throw new Error('申请的 Profile 用的是别人的调试证书（公钥和内置私钥不配对），' +
-        '签出来的包手表会静默拒装。请到 AGC 控制台删除该调试证书后重试。');
+        '签出来的包手表会静默拒装；已自动换证书重试仍如此，请到 AGC 控制台删除该调试证书后重试。');
     } catch (e) {
       const err = e as Error;
       if (err.message.includes('不配对')) {

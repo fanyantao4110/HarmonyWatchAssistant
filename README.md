@@ -283,7 +283,8 @@ HarmonyWatchAssistant/
 | --- | --- |
 | 取 token | `POST /api/oauth2/v1/token` |
 | 设备列表 / 新增 | `GET/POST /api/publish/v2/device/list`、`/api/publish/v2/device` |
-| 证书列表 | `GET /api/publish/v2/cert/list` |
+| 证书列表 | `GET /api/publish/v2/cert/list`（DevEco 模式改用 `POST /api/cps/harmony-cert-manage/v1/cert/list`） |
+| 申请调试证书 | `POST /api/cps/harmony-cert-manage/v1/cert/add`（DevEco：`certType` 传字符串 `"1"` + `reqSource:"IDE"`）/ `POST /api/publish/v3/cert`（SA：`certType` 传数字 `1`） |
 | 应用查询 | `GET /api/publish/v2/appid-list?packageName=` |
 | 应用创建 | `POST /api/publish/v3/app?projectId=` |
 | 项目列表 | `GET /api/project-service/v1/projects` |
@@ -295,11 +296,23 @@ HarmonyWatchAssistant/
 - **AGC API 客户端**：`我的 → AGC 密钥 → 导入 AGC 密钥`，选 `agc-apiclient-*.json`，取 `client_id` / `client_secret`；
 - **DevEco 账号**：`我的 → AGC 密钥 → 登录 DevEco 账号`，内置 WebView 登录后从 localStorage/cookie 提取 `oauth2Token`、`uid`、`teamId`，请求头切换为 `oauth2Token` / `uid` / `teamId` + DevEco UA。
 
+### 调试证书自愈（`Agc.ensureCert`）
+
+签名必须用「公钥与内置私钥 `rawfile/wl_key.pem` 配对」的那张 type=1 调试证书，否则手表静默回滚。流程：
+
+1. 拉证书列表（`certArray()` 兼容 `list/certList/certificateList/records/rows/result` 与 `data` 直挂数组等形状，读空时把响应头 300 字节打进日志）；
+2. 两轮扫描（先看落盘 `cert_id`，再扫其余），只接受 `type=1` + 未过期（`expireTime` 秒/毫秒/日期串都认）+ 逐张下载证书比对 EC 公钥点；
+3. **列表为空、或没有一张与内置私钥配对 → 直接用内置 CSR 申请一张 `wl_dbg_xxxx`**，两条通道按当前登录态先后各试一次，任一成功即采用；
+4. 云端回「已有相同公钥的证书」不算失败——CSR 固定，那张必然是内置证书，回列表按公钥认领，比对不了就认领名字 `wl_dbg_*` 的调试证书（最终仍有 Profile 公钥硬闸兜底）；
+5. 读不到内置公钥点时，沿用仍在列表里的老 `cert_id`，不白占配额；
+6. `provision()` 把「证书 + Profile」整体重试一次：Profile 里的开发证书与内置私钥不配对时，清掉 `cert_id` 重新申请，而不是把「去 AGC 手动删证书」直接甩给用户；
+7. 申请失败时错误里带上**两条通道的云端原文**，便于继续定位。
+
 ---
 
 ## 七、已知限制
 
-1. **签名需要自己的开发者账号**：本仓库不带任何 AGC 凭据，安装前必须登录自己的华为开发者账号（DevEco 账号或 AGC API 客户端）。AGC 上的调试证书必须与 `rawfile/wl_key.pem` 的私钥配对，否则手表会静默拒装——代码里已做公钥点比对与硬闸。
+1. **签名需要自己的开发者账号**：本仓库不带任何 AGC 凭据，安装前必须登录自己的华为开发者账号（DevEco 账号或 AGC API 客户端）。账号里没有与 `rawfile/wl_key.pem` 配对的调试证书时，App 会用内置 CSR 自动申请一张（见第六章「调试证书自愈」）；只有配额满、账号未签协议、或两条通道都拒绝时才报错，错误里带云端原文。
 2. **SPP 为主、GATT 兜底**：SPP 5 次重试仍失败时自动回退 `FE86/FE01/FE02` 低功耗通道；GATT 通道未在真机验证，若手表固件对 `writeWithoutResponse` 有限制可能仍需调整。
 3. **本工程 HAP 需要自己的签名配置**：`build-profile.json5` 的 `signingConfigs` 为空，本仓库产出 unsigned HAP，装手机需要自行在 DevEco 里配置签名（这不是手表包的签名，两套东西）。
 4. **出厂预置表盘没有可靠标志位**：本表固件对预置槽只报 `0x04`（可删除），不打 `0x02`（预置），
@@ -322,5 +335,7 @@ ArkTS 编译 0 error（仅保留 getContext 等官方弃用告警）
 codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写法）
 深色模式这轮：新增 resources/dark/element/color.json 后 HAP 内 resources.index 由 2841 B 增至 2997 B（8 个深色色值已打进包）；
 本轮改动文件 Theme.ets / EntryAbility.ets / Index.ets 单独跑 codelinter → No defects found
+证书这轮：Agc.ets 重写 ensureCert（空列表/无内置证书自动申请、两条通道都试、同公钥改认领、跳过过期证书、列表形状兼容），
+provision 改为证书+Profile 整体重试一次；assembleHap BUILD SUCCESSFUL，codelinter Agc.ets → No defects found
 实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2（鸿蒙 6.0.0.32+）
 ```
