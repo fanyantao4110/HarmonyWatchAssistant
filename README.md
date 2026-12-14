@@ -330,7 +330,8 @@ HarmonyWatchAssistant/
 
 ```
 > hvigor BUILD SUCCESSFUL
-产物 entry/build/default/outputs/default/entry-default-unsigned.hap（v1.2 / versionCode 120，1437866 B）
+产物 entry/build/default/outputs/default/entry-default-unsigned.hap（v1.3 / versionCode 130，1452073 B）
+产物 build/outputs/default/HarmonyWatchAssistant-default-unsigned.app（assembleApp 打包，1453457 B，含 entry-default.hap + pack.info + pac.json）
 ArkTS 编译 0 error（仅保留 getContext 等官方弃用告警）
 codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写法）
 深色模式这轮：新增 resources/dark/element/color.json 后 HAP 内 resources.index 由 2841 B 增至 2997 B（8 个深色色值已打进包）；
