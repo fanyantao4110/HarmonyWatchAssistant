@@ -149,6 +149,7 @@ export class HiSession {
 }
 
 export class HiStep {
+  /** 0 = 没认出来的响应（reason 说明原因）；1/2/3/4 = 对应握手步骤 */
   step: number = 0;
   errorCode: number = 0;
   isoSalt: Uint8Array | undefined = undefined;
@@ -156,65 +157,160 @@ export class HiStep {
   token: Uint8Array | undefined = undefined;
   nonce: Uint8Array | undefined = undefined;
   encAuthToken: Uint8Array | undefined = undefined;
+  /** 未识别时的诊断说明，直接显示到「需要鉴权」提示与诊断页 */
+  reason: string = '';
+  /** 回包 payload 里的实际键名，用于适配新固件 */
+  keys: string = '';
 }
 
-interface HiPayloadIn {
-  errorCode?: number;
-  isoSalt?: string;
-  peerAuthId?: string;
-  token?: string;
-  returnCodeMac?: string;
-  nonce?: string;
-  encAuthToken?: string;
-}
-
-interface HiRootIn {
-  payload?: HiPayloadIn;
-}
-
-export class HiChain {
-  /** 解析手表回包：tag4=0 正常，否则按第四步失败处理 */
-  static parse(t: Tlv): HiStep | undefined {
-    if (t.firstByte(4, 0) !== 0) {
-      const bad = new HiStep();
-      bad.step = 4;
-      return bad;
-    }
-    const s = t.firstString(1);
-    if (s.length === 0) {
-      return undefined;
-    }
-    let root: HiRootIn;
+/** payload 可能是对象，也可能被再包成一层 JSON 字符串（新固件两种都见过） */
+function objOf(v: Object | undefined): Record<string, Object> | undefined {
+  if (v === undefined || v === null) {
+    return undefined;
+  }
+  if (typeof v === 'string') {
+    const s = v as string;
     try {
-      root = JSON.parse(s) as HiRootIn;
+      return JSON.parse(s) as Record<string, Object>;
     } catch (e) {
       return undefined;
     }
-    const p = root.payload;
-    if (p === undefined) {
+  }
+  return v as Record<string, Object>;
+}
+
+function has(o: Record<string, Object>, k: string): boolean {
+  return o[k] !== undefined && o[k] !== null;
+}
+
+/** 取十六进制串字段；非十六进制（长度奇数、含引号等）返回 undefined 但保留键存在性 */
+function hexOf(o: Record<string, Object>, k: string): Uint8Array | undefined {
+  if (!has(o, k)) {
+    return undefined;
+  }
+  const s = String(o[k]).trim().replaceAll(' ', '');
+  if (s.length === 0 || s.length % 2 !== 0) {
+    return undefined;
+  }
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const dig = c >= 48 && c <= 57;
+    const low = c >= 97 && c <= 102;
+    const up = c >= 65 && c <= 70;
+    if (!dig && !low && !up) {
       return undefined;
     }
+  }
+  return U.unhex(s);
+}
+
+function intOf(o: Record<string, Object>, k: string): number {
+  if (!has(o, k)) {
+    return 0;
+  }
+  const n = Number(o[k]);
+  return isNaN(n) ? 0 : Math.floor(n);
+}
+
+export class HiChain {
+  /** 原文预览：滤掉不可打印字符，最多 200 字符，可直接贴进诊断页 */
+  private static preview(s: string): string {
+    let out = '';
+    for (let i = 0; i < s.length && out.length < 200; i++) {
+      const c = s.charCodeAt(i);
+      out += (c >= 32 && c < 127) ? s.charAt(i) : ' ';
+    }
+    return out + (s.length > 200 ? '…(+' + (s.length - 200) + 'B)' : '');
+  }
+
+  /** 容忍固件在 JSON 前后补 NUL / 空白 / 尾部附加字段 */
+  private static jsonSlice(s: string): string {
+    const a = s.indexOf('{');
+    const b = s.lastIndexOf('}');
+    if (a >= 0 && b > a) {
+      return s.substring(a, b + 1);
+    }
+    return s.trim();
+  }
+
+  /**
+   * 解析手表回包：tag4=0 正常，否则按第四步失败处理。
+   * 认不出来时不再返回 undefined，而是 step=0 + reason，把键名和原文吐给用户，
+   * 否则新固件换字段名时只会看到一句没用的「响应解析失败」。
+   */
+  static parse(t: Tlv): HiStep | undefined {
     const r = new HiStep();
-    r.errorCode = p.errorCode === undefined ? 0 : p.errorCode;
-    if (p.isoSalt !== undefined) {
+    const tag4 = t.firstByte(4, 0);
+    if (tag4 !== 0) {
+      r.step = 4;
+      r.reason = 'tag4=' + tag4;
+      return r;
+    }
+    const raw = t.firstString(1);
+    if (raw.length === 0) {
+      r.reason = '回包没有 tag1（tags=' + t.tags().join('|') + '，' + t.entries.length + ' 项）';
+      return r;
+    }
+    let root: Record<string, Object>;
+    try {
+      root = JSON.parse(HiChain.jsonSlice(raw)) as Record<string, Object>;
+    } catch (e) {
+      r.reason = 'JSON 非法(' + (e as Error).message + ') 原文=' + HiChain.preview(raw);
+      return r;
+    }
+    let p = objOf(root['payload']);
+    let wrapped = true;
+    if (p === undefined) {
+      // 有的固件不套 payload 外层，键直接挂在根上
+      p = root;
+      wrapped = false;
+    }
+    r.keys = Object.keys(p).join('|');
+    r.errorCode = intOf(p, 'errorCode');
+    const msg = has(p, 'errorMessage') ? String(p['errorMessage'])
+      : (has(p, 'msg') ? String(p['msg']) : (has(p, 'errorInfo') ? String(p['errorInfo']) : ''));
+    if (has(p, 'isoSalt')) {
       r.step = 1;
-      r.isoSalt = U.unhex(p.isoSalt);
-      r.peerAuthId = p.peerAuthId === undefined ? undefined : U.unhex(p.peerAuthId);
-      r.token = p.token === undefined ? undefined : U.unhex(p.token);
+      r.isoSalt = hexOf(p, 'isoSalt');
+      r.peerAuthId = hexOf(p, 'peerAuthId');
+      r.token = hexOf(p, 'token');
       return r;
     }
-    if (p.returnCodeMac !== undefined) {
+    if (has(p, 'returnCodeMac')) {
       r.step = 2;
-      r.token = U.unhex(p.returnCodeMac);
+      r.token = hexOf(p, 'returnCodeMac');
       return r;
     }
-    if (p.encAuthToken !== undefined) {
+    if (has(p, 'encAuthToken')) {
       r.step = 3;
-      r.nonce = p.nonce === undefined ? undefined : U.unhex(p.nonce);
-      r.encAuthToken = U.unhex(p.encAuthToken);
+      r.nonce = hexOf(p, 'nonce');
+      r.encAuthToken = hexOf(p, 'encAuthToken');
       return r;
     }
-    return undefined;
+    // 收尾确认：部分新固件最后一步只回 returnCode/result，没有任何密文字段
+    if (has(p, 'returnCode') || has(p, 'result') || has(p, 'authResult')) {
+      r.step = 4;
+      const rc = has(p, 'returnCode') ? intOf(p, 'returnCode')
+        : (has(p, 'result') ? intOf(p, 'result') : intOf(p, 'authResult'));
+      if (r.errorCode === 0) {
+        r.errorCode = rc;
+      }
+      r.reason = '收尾 returnCode=' + rc;
+      return r;
+    }
+    const bad: string[] = [];
+    if (!wrapped) {
+      bad.push('无 payload 外层');
+    }
+    if (r.errorCode !== 0) {
+      bad.push('errorCode=' + r.errorCode);
+    }
+    if (msg.length > 0) {
+      bad.push('msg=' + msg);
+    }
+    r.reason = '未识别的字段[' + r.keys + ']' + (bad.length > 0 ? ' ' + bad.join(' ') : '') +
+      ' 原文=' + HiChain.preview(raw);
+    return r;
   }
 
   private static baseValue(s: HiSession, message: number, payload: string): string {

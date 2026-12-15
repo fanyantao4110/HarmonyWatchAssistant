@@ -49,7 +49,7 @@ export class Installer {
         onProgress(2 + Math.floor(p * 0.4), '① 下载安装包 ' + p + '%');
       });
 
-      onProgress(45, '② 在线申请 Profile…');
+      onProgress(45, '② 在线申请 Profile…（设备 ' + udid.substring(0, 12) + '…）');
       const rawBundle = await HapSigner.readBundle(ctx, src);
       // 同软件固定包名（覆盖升级），不同软件绝不撞名
       const bundle = Agc.bundleFor('s' + app.id, rawBundle);
@@ -174,6 +174,11 @@ export class Installer {
         return;
       }
       const udid = WatchLink.I.udid;
+      if (udid.length === 0) {
+        done(false, '读不到这台手表的 UDID，无法生成对得上的调试 Profile（等握手完成、诊断页有 UDID 再试）');
+        return;
+      }
+      L.i('install local udid=' + udid + ' bundle=' + fileName);
       const rawBundle = await HapSigner.readBundle(ctx, path);
       // 本地包的「同一软件」= 文件名，重装同一个文件仍是覆盖升级
       const bundle = Agc.bundleFor('f' + fileName.replace(/[^a-zA-Z0-9]/g, ''), rawBundle);

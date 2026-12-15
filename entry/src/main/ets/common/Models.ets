@@ -170,6 +170,8 @@ export class DeviceRecord {
   mac: string = '';
   name: string = 'HUAWEI Watch';
   udid: string = '';
+  /** 1/7 tag9 报过的序列号，下次 tag9 为空时按安卓版回退用它 */
+  serial: string = '';
   inAgc: boolean = false;
 }
 

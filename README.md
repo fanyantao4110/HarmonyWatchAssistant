@@ -182,6 +182,11 @@ HarmonyWatchAssistant/
 
 - 1/22 设备状态 → 1/51 安全协商（`mode` 由 `deviceSupportType` 推出：4→4，1/2/3/8→2）；
 - 完整 HiChain 四步：`isoSalt` / `peerAuthId` / `token` / `encAuthToken`，会话密钥 `HKDF(psk, randSelf‖randPeer, "hichain_iso_session_key")`，最终密钥 `hichain_return_key`；
+  - 回包解析（`HiChain.parse`）不认字段时**不再只报一句「解析失败」**：`HiStep` 带 `reason`/`keys`，把 payload 的真实键名、`errorCode`、`errorMessage`、原文前 200 字符一并吐到「需要鉴权」提示和诊断页的 `HiChain：` 行，方便按固件差异适配；
+  - 兼容三种已知形状差异：payload 被再包成 JSON 字符串、键直接挂在根上（无 payload 外层）、JSON 前后补 NUL/空白（`jsonSlice` 截第一个 `{` 到最后一个 `}`）；
+  - 收尾应答只回 `returnCode`/`result`/`authResult` 而没有密文字段的固件，按第四步成功处理（此前一律落到「解析失败」）；
+  - `Tlv.parse` 增加 `cut` 标志，回包尾部有解不掉的剩余字节时在诊断里明确写「TLV 尾部被截断（分帧没收全）」，与「字段名不同」区分开；
+  - 发出去的握手 JSON 全文按 `hiChain tx …` 落 hilog（`hdc shell hilog | grep WL`），逐步结果累加进 `hiTrace`。
 - HiChain Lite：`digestSecret` ⊕ `sha256(hex(PIN))`，`alg==1` 时走 PBKDF2(hex(key), hex(nonce), 1000, 256bit)；
 - PIN 由协议内部协商，**手表屏幕不会显示，用户无需（也无法）手动输入**，全部由 1/44 回包解密得到；
 - **PIN 解密（1/44 回包）**：密钥 `digestSecret(authVersion)`，密文取 tag1、IV 取 tag2，`encryptMethod==1` 走 AES-GCM，否则 AES-CBC/PKCS7（与安卓 `decryptPinCode → cryptTransaction(2, …)` 等价）。
@@ -191,6 +196,11 @@ HarmonyWatchAssistant/
   - `cryptoFramework` 在个别机型上调用对称解密会直接抛错（且被上层 catch 吞掉），此时自动退回**纯 ArkTS 实现的 AES-128-CBC**（`service/Aes.ets`，S 盒按 GF(2⁸) 定义生成，已在 Node 侧用真实固件数据交叉验证），保证 PIN 一定能解开；诊断页的 `AES 系统调用` 一行记录首次失败原因。
 - `authVersion` 从 1/1 的 tag5 第 2 字节取（安卓 `parseAuthVersion` 仅要求长度 ≥ 2，此处已对齐；此前误与 `serverNonce` 一起要求 ≥ 18，会导致取不到版本、用错摘要密钥）；
 - 绑定：1/15 `bondParams` → 1/14 `bond`，成功后密钥写入 preferences 供下次直连。
+- **多设备切换（"切表必掉鉴权、退出重进才好"的根因）**：`WatchLink` 是单例，安卓那边是每台表一个 `HuaweiGattSession`。`connect()` 现在会把上一台表的残留全部清掉：
+  - `selfAuthId`（本机 HiChain 身份）——不重置就会拿 A 表配对时用的身份去连 B 表，手表按配对时记住的身份算 token，op=2 认证必失败；重置后按 MAC 从 `Store.hiId(addr)` 重新取；
+  - 协商参数 `authVersion / authAlgorithm / deviceSupportType / encryptMethod / authMode / serverNonce / sliceSize / mtu`——不能让 B 表拿 A 表的算法去解 PIN 和事务；
+  - 设备信息 `serial / model / udid / battery / spaceMb / appCount / faceCount` 与 `apps / faces / replFaces / faceNames`，避免列表和 UDID 串台（UDID 串台会直接签错 Profile）。
+- `connect()` 外层加了 try/catch：`ensurePaired`、`connectGatt` 一抛异常，原来会把 `connecting` 永久卡在 `true`，此后每次连接在入口就 `return false`，只能杀进程——现在异常会复位 `connecting/connected/ready` 并把原因显示出来。
 
 ### 3. 配对收尾（对齐原版 `pairing finalization`）
 
@@ -232,6 +242,27 @@ HarmonyWatchAssistant/
 
 加密分块为 `TLV{ 124=1, 125=事务IV, 126=密文 }`；GCM 条件 `encryptMethod==1 || deviceSupportType==4`；
 `deviceSupportType != 4` 时 IV 末 4 字节为递增计数器。
+
+**UDID 的取法（和安卓版对齐）**：申请调试 Profile 时写进 `deviceList` 的 UDID 必须就是手表认的那个值，否则装到一半被手表侧回滚（图标出现又消失）。安卓原版是 `WatchDeviceIdentity.buildUid(serialNumber, address)` = `sha256Hex( upper(trim(序列号)) + upper(trim(地址去掉 " : )) )`，输出 64 位大写 hex；公式已用 GT 6（Atum-B19F）实测逐字节确认一致，**分歧全在「地址」这一项上**，同一块表三端各给一个：
+
+| 来源 | 值 | `sha256(SN + 值)` |
+| --- | --- | --- |
+| 安卓版配对地址 | `E0:77:26:CF:B8:22` | `F758D8CB…9117F6AE` ← 正确、装得上 |
+| 手表 1/7 tag34 自报 | `E0:78:26:CF:B8:22`（第 2 字节差 1） | `C93E5089…FEC2B5F2` |
+| 鸿蒙连接地址 | `64:DE:E0:6B:BA:0C`（另一张网口的虚拟地址） | `A2CD0E53…7ED572B` |
+
+也就是说：公式一样，但鸿蒙 App 拿不到安卓那侧的配对地址（三方只能读到会话用的虚拟地址），纯算必然对不上。现在 `handleProductInfo` 的处理是：
+
+- `WatchLink.macCandidates()` 造候选地址：tag34、连接地址、以及它们各自的**单字节 ±1..±4 邻值**、1/7 里其它长得像 MAC 的串（≤200 个，GT 6 实测出 98 个候选）；
+- 逐个算 `sha256(SN + 候选)`，谁等于「手工指定 UDID / 已存映射」就用谁，命中后写 `Store.knownUdid(mac)`（`udid_map_<MAC>`）；同时把这条差值学成规律 `Store.udidRule()`（这台表学到的是 `t34|1|-1`，即 tag34 第 2 字节减 1），换一块新表直接按规律取地址，不必再手工指定；
+- **存 UDID 的当场就反查**（`WatchLink.learnUdid()`，由「设备管理 → 手工指定 UDID / 手表蓝牙地址」调用，结果直接显示在提示里）——早期版本只在收到 1/7 时反查一次，「先连表 → 后填 UDID」这个顺序下必然学不到，表现就是手工值明明装得上、`buildUid` 却还是 tag34 那串；
+- **没有安卓手机时的正路：用户自己填**。设备管理里「手工指定 UDID / 手表蓝牙地址」这一个输入框同时收两种值：去掉分隔符正好 12 位十六进制 → 当作手表屏上（设置 → 系统 → 关于本机）的蓝牙 MAC，按安卓公式现算（`WatchLink.udidFromMac(序列号, 地址)` = `sha256(upper(SN) + upper(地址去 : -))`，序列号取这台表 1/7 回过的 tag9 / `DeviceRecord.serial`）；否则按 64 位 UDID 处理。算出来的值走同一条保存路径，所以顺带也会 `learnUdid()` 反查、落映射和规律；设备列表副标题现在会显示 `SN xxx`，方便核对用的是哪个序列号；
+- 一个都没命中时退回 tag34 原值，诊断页 `UDID 输入：sn=… addr=… tag34=… 用=<地址>(<来源>) 候选=<n> 规律=<rule> 映射=<known>`，另加 `产品信息 1/7：` 的完整标签转储（含字符串/十六进制），用于核对设备号到底来自哪一段；
+- 已确认 GT 6 **不会在 1/7 里直接报那个地址**：tag34 只有 `E0:78:26:CF:B8:22` 一个 MAC，另外 tag35 是两段 16 字节的 Base64（`g2PbVKKkQEdtU3isBLSujQ==` / `cSlsFiDW7AjSJdA526+4ng==`）、tag42 是 `TQ00-5RJ-025C23-003450` 这种内部编码，都不等于 `E0:77:26:CF:B8:22`；
+- 握手回包里的 `peerAuthId` **不再充当 UDID**（安卓版从不拿它当 uid），只记成 `udidPeer` 供对照 —— 上一版就是它抢先把 `this.udid` 覆盖成握手值，才让 GT 6 一直装不上；
+- 序列号按安卓口径处理：tag9 有就用 tag9，为空则回退这台表已存的序列号（`DeviceRecord.serial` 新增字段，`Store.upsertDevice` 不再用空值覆盖）；
+- `42/2`（固件播报应用状态：102=安装完成 / 105=删除完成 / 104=处理中）每条记进 `appStatusTrace`，显示在「我的 → 诊断」的 `应用状态播报 42/2` 行；
+- 操作口径：拿不到 UDID 就抄手表屏上的蓝牙地址填进「设备管理 → 点设备 → 手工指定 UDID / 手表蓝牙地址」，本 App 现算；有安卓手机时也可以直接抄安卓显示的 64 位 UDID。任一填法都只会做一次，之后这台表（以及按同规律的新表）自动对得上。
 
 ### 6. 表盘替换法（鸿蒙 6.0.0.32+）
 
@@ -323,6 +354,8 @@ HarmonyWatchAssistant/
 7. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
 8. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
 9. **底部 tab 写死强效材质**：官方推荐低算力机型用 `ADAPTIVE` 自适应以免卡顿发热，这里按需求固定 `IMMERSIVE + EXQUISITE`——低端机上可能更吃 GPU，且用户「设置 → 桌面和个性化 → 沉浸光感」选弱档时最终观感仍会被系统收敛；不支持沉浸材质的设备设了不报错也不生效。
+10. **新型号（WATCH GT 6 等）握手回包字段未适配**：老表走完整 HiChain 四步正常，GT 6 在 1/40 回包上被判「解析失败」，说明它没按 `isoSalt/returnCodeMac/encAuthToken` 这套键名应答。当前版本已把回包的键名、`errorCode`、原文前缀显示到「我的 → 诊断」的 `HiChain：` 行，拿到真实形状后再补映射；在此之前不要凭猜测改握手报文。
+11. **GT 6 装完又回滚的根因已实测确认：不是公式错，是「地址」拿不到**。安卓 `buildUid(序列号, 配对地址)` 用的配对地址是 `E0:77:26:CF:B8:22`，而手表 1/7 tag34 自报的是 `E0:78:26:CF:B8:22`（第 2 字节差 1），鸿蒙侧连接用的是 `64:DE:E0:6B:BA:0C` —— 用后两者算出的 UDID 都进不了 AGC 的设备校验，Profile 一签错表就回滚。现在按候选地址反查 + 学习差值规律处理（见第五章第 5 节），首次仍建议手工指定一次：抄手表屏上的蓝牙地址（关于本机里的 MAC）让本 App 现算，或直接抄安卓显示的 64 位 UDID。此前加的「传完自动回查列表并报安装被回滚」已按要求移除，只保留 `42/2` 播报记录。
 
 ---
 
@@ -339,4 +372,9 @@ codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写
 证书这轮：Agc.ets 重写 ensureCert（空列表/无内置证书自动申请、两条通道都试、同公钥改认领、跳过过期证书、列表形状兼容），
 provision 改为证书+Profile 整体重试一次；assembleHap BUILD SUCCESSFUL，codelinter Agc.ets → No defects found
 实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2（鸿蒙 6.0.0.32+）
+UDID 这轮（v1.4 / versionCode 140）：HiChain.parse 加固 + 多设备状态重置 + UDID 取法对齐安卓 buildUid，
+最终按「用户自己填」收口：WatchLink.isMac() / udidFromMac(序列号, 地址) 现算，设备管理同一个输入框
+兼容 12 位 MAC 与 64 位 UDID，列表副标题显示 SN；曾试过的「读系统配对列表自动推算」已按要求整体回退。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter WatchLink.ets / Store.ets / DevicesPage.ets / Models.ets → No defects；
+Node 复算 sha256("5RJTQ25C23003450" + "E07726CFB822") = F758D8CB…9117F6AE（大小写、带 : 或 - 三种写法都得同一值）
 ```

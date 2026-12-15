@@ -12,6 +12,8 @@ export class TlvEntry {
 
 export class Tlv {
   entries: TlvEntry[] = [];
+  /** parse 提前中断（尾部还有字节没解出来）：说明包被截断或 TLV 结构不认识 */
+  cut: boolean = false;
 
   put(tag: number, value: Uint8Array): Tlv {
     this.entries.push(new TlvEntry(tag, value));
@@ -55,6 +57,15 @@ export class Tlv {
 
   contains(tag: number): boolean {
     return this.first(tag) !== undefined;
+  }
+
+  /** 已解析出的标签序列，诊断用 */
+  tags(): number[] {
+    const r: number[] = [];
+    for (const e of this.entries) {
+      r.push(e.tag);
+    }
+    return r;
   }
 
   firstByte(tag: number, def: number): number {
@@ -163,6 +174,7 @@ export class Tlv {
       t.entries.push(new TlvEntry(tag, data.slice(i, i + len)));
       i += len;
     }
+    t.cut = i < data.length;
     return t;
   }
 }
