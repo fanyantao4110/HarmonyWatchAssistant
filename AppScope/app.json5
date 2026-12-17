@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.wlaz.harmonywatch",
     "vendor": "wlaz",
-    "versionCode": 140,
-    "versionName": "1.4",
+    "versionCode": 150,
+    "versionName": "1.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
