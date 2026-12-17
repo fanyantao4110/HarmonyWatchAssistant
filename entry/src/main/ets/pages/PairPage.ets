@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { WatchLink } from '../service/WatchLink';
 import { Store } from '../service/Store';
@@ -12,7 +13,9 @@ const REOPEN_DELAY: number = 420;
 @Component
 export struct PairPage {
   @Consume('navStack') stack: NavPathStack;
+  private sc: Scroller = new Scroller();
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State rows: ScanRow[] = [];
   @State scanning: boolean = false;
   @State hint: string = '选择设备开始连接，长按可修改华为账号。';
@@ -157,15 +160,9 @@ export struct PairPage {
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Column() {
-        Text('‹ 返回').fontSize(16).fontColor(Theme.blue())
-          .padding({ top: 4, bottom: 4, right: 12 })
-          .width('100%')
-          .onClick(() => this.stack.pop())
-        Text('搜索附近设备').fontSize(24).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-          .width('100%').margin({ top: 10 })
-        Text(this.hint).fontSize(13).fontColor(Theme.tx2()).width('100%').margin({ top: 6 })
+        Text(this.hint).fontSize(13).fontColor(Theme.tx2()).width('100%')
         if (this.hint.indexOf('配对') >= 0 || this.hint.indexOf('通道') >= 0) {
           Text('打开系统蓝牙设置').fontSize(13).fontColor(Theme.blue()).width('100%').margin({ top: 4 })
             .onClick(() => this.openBtSettings())
@@ -189,7 +186,7 @@ export struct PairPage {
           }
         }.width('100%').margin({ top: 12 })
 
-        List({ space: 8 }) {
+        List({ space: 8, scroller: this.sc }) {
           ForEach(this.rows, (r: ScanRow) => {
             ListItem() {
               Row() {
@@ -213,11 +210,15 @@ export struct PairPage {
           }, (r: ScanRow) => r.addr)
         }.layoutWeight(1).margin({ top: 12 }).scrollBar(BarState.Off)
       }
-      .width('100%').height('100%').padding({ left: 20, right: 20, top: 24, bottom: 16 })
+      .width('100%').height('100%').padding({ left: 20, right: 20, top: 24 + Theme.BAR_H(), bottom: 16 })
       .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('搜索附近设备'))
+    .bindToScrollable([this.sc])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

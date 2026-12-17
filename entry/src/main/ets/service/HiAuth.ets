@@ -38,7 +38,7 @@ function bytes(arr: number[]): Uint8Array {
 }
 
 export class HiAuth {
-  /** 最近一次 step3 解密诊断（写入日志与诊断页） */
+  /** 最近一次 step3 解密诊断（写入运行日志） */
   static lastDiag: string = '';
   /** 最近一次 GCM 单次尝试结果（成功长度 / 异常码） */
   static lastTry: string = '';
@@ -157,7 +157,7 @@ export class HiStep {
   token: Uint8Array | undefined = undefined;
   nonce: Uint8Array | undefined = undefined;
   encAuthToken: Uint8Array | undefined = undefined;
-  /** 未识别时的诊断说明，直接显示到「需要鉴权」提示与诊断页 */
+  /** 未识别时的诊断说明，直接显示到「需要鉴权」提示与运行日志 */
   reason: string = '';
   /** 回包 payload 里的实际键名，用于适配新固件 */
   keys: string = '';
@@ -213,7 +213,7 @@ function intOf(o: Record<string, Object>, k: string): number {
 }
 
 export class HiChain {
-  /** 原文预览：滤掉不可打印字符，最多 200 字符，可直接贴进诊断页 */
+  /** 原文预览：滤掉不可打印字符，最多 200 字符，可直接贴进运行日志 */
   private static preview(s: string): string {
     let out = '';
     for (let i = 0; i < s.length && out.length < 200; i++) {

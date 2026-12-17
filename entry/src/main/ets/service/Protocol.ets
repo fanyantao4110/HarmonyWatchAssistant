@@ -14,6 +14,8 @@ export class Tlv {
   entries: TlvEntry[] = [];
   /** parse 提前中断（尾部还有字节没解出来）：说明包被截断或 TLV 结构不认识 */
   cut: boolean = false;
+  /** cut 时还剩多少字节没解出来，日志里直接写出来省得再猜 */
+  rest: number = 0;
 
   put(tag: number, value: Uint8Array): Tlv {
     this.entries.push(new TlvEntry(tag, value));
@@ -121,6 +123,97 @@ export class Tlv {
     return r;
   }
 
+  /**
+   * 可读转储：一行一个标签，值能当 TLV 解开的就递归展开。
+   * 目的是把「设备到底返回了什么」原样摊开给人看——文本按文本打（含中文），
+   * 二进制打完整 hex，解不动的尾部单独标出来。
+   */
+  tree(depth: number): string {
+    if (depth > Tlv.TREE_DEPTH) {
+      return '';
+    }
+    const pad = Tlv.padOf(depth);
+    let s = '';
+    for (const e of this.entries) {
+      const v = e.value;
+      s += pad + e.tag + '(' + v.length + ')';
+      if (v.length === 0) {
+        s += ' -\n';
+        continue;
+      }
+      const txt = Tlv.asText(v);
+      if (txt.length > 0) {
+        s += ' "' + (txt.length > Tlv.TREE_TEXT_CAP ?
+          txt.substring(0, Tlv.TREE_TEXT_CAP) + '…(+' + (txt.length - Tlv.TREE_TEXT_CAP) + ' 字符)' : txt) + '"\n';
+        continue;
+      }
+      const sub = Tlv.parse(v);
+      if (sub.entries.length >= 2 && !sub.cut && v.length >= 6) {
+        s += ' {\n' + sub.tree(depth + 1) + pad + '}\n';
+        continue;
+      }
+      s += ' ' + Tlv.hexBlock(v, pad) + '\n';
+    }
+    if (this.cut) {
+      s += pad + '!' + this.rest + ' 字节未能解析（包被截断或不是 TLV）\n';
+    }
+    return s;
+  }
+
+  private static padOf(depth: number): string {
+    let s = '';
+    for (let i = 0; i < depth; i++) {
+      s += '  ';
+    }
+    return s;
+  }
+
+  /** 完整 hex，每 48 字节换行；超过 TREE_HEX_CAP 才截断并标出剩余 */
+  private static hexBlock(v: Uint8Array, pad: string): string {
+    const cap = v.length > Tlv.TREE_HEX_CAP ? Tlv.TREE_HEX_CAP : v.length;
+    let s = '';
+    for (let i = 0; i < cap; i++) {
+      if (i > 0 && i % 48 === 0) {
+        s += '\n' + pad + '  ';
+      }
+      const b = v[i] & 0xff;
+      s += (b < 16 ? '0' : '') + b.toString(16);
+    }
+    if (v.length > cap) {
+      s += '…(+' + (v.length - cap) + 'B)';
+    }
+    return s;
+  }
+
+  /**
+   * 是不是「人能读的文本」：UTF-8 能整段还原、且没有控制字符。
+   * 只用 ASCII 判会把中文设备名当二进制打。
+   */
+  private static asText(v: Uint8Array): string {
+    const txt = U.str(v);
+    if (txt.length === 0) {
+      return '';
+    }
+    for (let i = 0; i < txt.length; i++) {
+      const c = txt.charCodeAt(i);
+      if (c === 9 || c === 10 || c === 13) {
+        continue;
+      }
+      if (c < 32 || c === 127) {
+        return '';
+      }
+    }
+    // 反向编码一次，长度对得上说明这串字节本来就是合法 UTF-8
+    if (U.utf8(txt).length !== v.length) {
+      return '';
+    }
+    return txt;
+  }
+
+  static readonly TREE_DEPTH: number = 6;
+  static readonly TREE_TEXT_CAP: number = 4000;
+  static readonly TREE_HEX_CAP: number = 1024;
+
   serialize(): Uint8Array {
     const parts: Uint8Array[] = [];
     for (const e of this.entries) {
@@ -175,6 +268,7 @@ export class Tlv {
       i += len;
     }
     t.cut = i < data.length;
+    t.rest = data.length - i;
     return t;
   }
 }

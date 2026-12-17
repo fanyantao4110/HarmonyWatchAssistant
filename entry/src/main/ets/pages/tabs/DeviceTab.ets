@@ -12,6 +12,9 @@ const REOPEN_DELAY: number = 420;
 export struct DeviceTab {
   @Consume('navStack') stack: NavPathStack;
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
+  /** 滚动控制器由 Index 传入并 bindToScrollable，标题栏的模糊效果才跟着滚动联动 */
+  sc: Scroller = new Scroller();
   @State rows: ScanRow[] = [];
   @State scanning: boolean = false;
   @State connected: boolean = false;
@@ -225,12 +228,10 @@ export struct DeviceTab {
 
   build() {
     Stack() {
-      Scroll() {
+      Scroll(this.sc) {
         Column() {
-          Text('我的手表').fontSize(24).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            .width('100%')
           Text('配对完成后会直接回到这里进行设备管理。').fontSize(14).fontColor(Theme.tx2())
-            .width('100%').margin({ top: 6 })
+            .width('100%')
 
           if (!this.connected) {
             Text(this.status).fontSize(14).fontColor(Theme.tx2()).lineHeight(20)
@@ -301,7 +302,7 @@ export struct DeviceTab {
           Column().height(110)
         }
         .width('100%')
-        .padding({ left: 20, right: 20, top: 24 })
+        .padding({ left: 20, right: 20, top: 24 + Theme.BAR_H() })
       }
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)

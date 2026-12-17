@@ -72,11 +72,12 @@ HarmonyWatchAssistant/
         │   ├── entryability/EntryAbility.ets
         │   ├── common/
         │   │   ├── Const.ets           # 站点/接口/设备与分类映射/色板
+        │   │   ├── Log.ets             # hilog + 内存环形缓冲（全量报文、导出用）
         │   │   ├── Models.ets          # AppItem / Pkg / WatchItem / DeviceRecord / ScanRow / HuaweiIdArg
         │   │   ├── Theme.ets           # 深浅色，只跟随系统
         │   │   └── Util.ets            # 字节/十六进制/大小/缓冲转换
         │   ├── service/
-        │   │   ├── Protocol.ets        # 0x5A 帧、CRC16、TLV、varint、分帧
+        │   │   ├── Protocol.ets        # 0x5A 帧、CRC16、TLV、varint、分帧、TLV 递归转储 tree()
         │   │   ├── Crypto.ets          # SHA256/HMAC/HKDF/AES-GCM/AES-CBC/PBKDF2/ECDSA
         │   │   ├── HiAuth.ets          # HiChain 四步 + Lite 摘要 + PIN 解密
         │   │   ├── WatchLink.ets       # 连接、鉴权、配对收尾、列表、安装、表盘替换
@@ -88,9 +89,9 @@ HarmonyWatchAssistant/
         │   │   ├── Installer.ets       # 下载→申请 Profile→签名→推送
         │   │   ├── Net.ets / Repo.ets  # HTTP、应用库目录与包列表（带本地缓存）
         │   │   └── Store.ets           # preferences：凭据/设备/账号/PIN/密钥
-        │   ├── view/Dialogs.ets        # 账号、通用输入、PIN、进度遮罩、Chip
+        │   ├── view/Dialogs.ets        # 账号、通用输入、选项（替 ActionSheet）、提示（替 AlertDialog）、进度遮罩、Chip
         │   └── pages/
-        │       ├── Index.ets           # 官方 HdsTabs + Navigation
+        │       ├── Index.ets           # 官方 HdsNavigation + HdsTabs
         │       ├── tabs/StoreTab.ets   # 应用库（可下载 / 悬赏）
         │       ├── tabs/DeviceTab.ets  # 我的手表
         │       ├── tabs/MeTab.ets      # 我的
@@ -100,7 +101,7 @@ HarmonyWatchAssistant/
         │       ├── DevicesPage.ets     # 设备记录 + AGC 同步
         │       ├── HuaweiIdPage.ets    # WebView 抓华为账号 ID
         │       ├── DevEcoLoginPage.ets # DevEco 账号登录（取 token/uid/teamId）
-        │       ├── DiagPage.ets        # 运行时诊断
+        │       ├── LogPage.ets         # 运行日志：全量报文查看 + 导出 txt
         │       └── InstallCheckPage.ets# 安装环境 7 项体检
         └── resources/
             ├── base/element/           # 字符串、颜色
@@ -116,9 +117,17 @@ HarmonyWatchAssistant/
 | 要求 | 实现 |
 | --- | --- |
 | 底部 tab 必须用官方 HDS 沉浸光感 | `Index.ets` 使用 `@kit.UIDesignKit` 的 `HdsTabs` + `HdsTabsController`，`.barPosition(BarPosition.End)` + `.barOverlap(true)` + `.barFloatingStyle({ barBottomMargin: 14, barSideMargin: 20, systemMaterialEffect: { materialType: hdsMaterial.MaterialType.IMMERSIVE, materialLevel: hdsMaterial.MaterialLevel.EXQUISITE } })`，没有任何自绘 tab 栏。材质档位不再交给系统：官方 `hdsMaterial.MaterialLevel` 四档为 EXQUISITE（精美/强效，完整光效）/ GENTLE（轻柔）/ SMOOTH（流畅）/ ADAPTIVE（自适应），`MaterialType.ADAPTIVE` 同样是「跟随系统材质策略」，所以 type 写死 `IMMERSIVE`、level 写死 `EXQUISITE`。代价见第七章第 7 条 |
-| 禁止 router | 全工程仅用 `Navigation` + `NavPathStack`（`@Provide('navStack')` / `@Consume('navStack')`），页面通过 `pushPathByName` 跳转，`pageMap` 统一分发 |
+| 禁止 router | 全工程 grep `@ohos.router` 零命中：首页 `HdsNavigation(this.stack)`，栈用 `@Provide('navStack') stack: NavPathStack` 下发，子页共 15 处 `pushPath` 跳转，目标页统一由 Index 的 `pageMap()` builder 经 `.navDestination(this.pageMap)` 分发 |
+| 顶部一律用系统标题栏（HDS） | 9 个页面（Index + 8 个子页）的顶栏全部换成 `@kit.UIDesignKit` 的 `HdsNavigation` / `HdsNavDestination`，参数集中在 `Theme.hdsBar(mainTitle, menu?)` 一处，页面里只写 `.titleBar(Theme.hdsBar('…'))`；不碰原生 `.title()` / `.titleMode()` 自绘，也不自己画顶栏——原生 `NavigationAttribute` 的 `systemMaterialEffect` 只覆盖返回键 / menu 的小背板，整条标题栏的沉浸光感官方只在 HDS 上开放 |
+| 标题栏材质、顶部要铺到屏幕最上沿 | `hdsBar()` 里 `style.systemMaterialEffect = { materialType: IMMERSIVE, materialLevel: EXQUISITE }`（与底部 HdsTabs 同档位）+ `blurStrategy: BlurStrategy.ENABLE`（默认 ADAPTIVE 会按算力档位砍掉模糊）；`enableComponentSafeArea: false`（不把标题栏设成组件级安全区，否则内容永远钻不到它底下，看不出通透）；`avoidLayoutSafeArea: true`（**真机踩过的坑**：默认 false 时整条标题内容带从 y=0 起画，主标题和返回键压在状态栏的时间/电量上面，即「文字错位」；设 true 只让标题栏内容避让状态栏，背景的延伸由组件本体的 `ignoreLayoutSafeArea` 与窗口的全屏设置负责，两者互不冲突）。背景铺到屏幕最上沿由组件本体 `.ignoreLayoutSafeArea([SYSTEM],[TOP,BOTTOM])` + `.expandSafeArea()` 负责，另一半在 `Theme.paint()`：`setWindowLayoutFullScreen(true)` + 状态栏/导航条底色 `#00000000`——非全屏时状态栏那条是系统画的实色，半透明标题栏只能画在它下面，看着就是「一根长条」 |
+| 标题栏模糊要最强、返回键要跟材质 | `scrollEffectOpts = { enableScrollEffect: true, scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR, blurEffectiveStartOffset: LengthMetrics.vp(0), blurEffectiveEndOffset: LengthMetrics.vp(56) }`（官方说法：比 GRADIENT_BLUR「模糊区域更大、过渡更自然、沉浸感更强」）+ `scrollEffectStyle.backgroundStyle.blurRadius: 128`（该字段上限，仅两种渐变模糊生效）+ `maskExtraHeight: 0`（官方：实际蒙层高度 = 标题栏高度 + `maskExtraHeight`，默认 32；留默认或给大值会让模糊带往下多伸一大截，刚进页面标题栏下面那行正文就被糊住），`originalStyle.backgroundStyle` 同给 128；刻意不写 `backgroundColor`，配了底色滚动模糊就被盖掉。模糊跟着内容联动得靠 `.bindToScrollable()`：Index 绑 StoreTab/DeviceTab/MeTab 三个 `Scroller`，Log/Detail/AppManager/Pair/Devices/InstallCheck 六页各绑自己的（HuaweiIdPage 无滚动容器、DevEcoLoginPage 是 Web，不绑）。标题字号 `mainTitleSize: TitleSize.TITLE_ML`（MINI 档默认偏小），返回键直接用 `HdsNavDestination.titleBar()` 自带的沉浸光感背板，去掉原先手写的 `.backButtonIcon()` |
+| 标题栏文字不能压到状态栏上 | `hdsBar()` 里 `avoidLayoutSafeArea: true`——HDS 默认 false 表示标题栏**不**主动避让安全区，整条内容带（主标题 + 返回键 + menu）从 y=0 起画，真机上就是标题盖住状态栏时间/电量。设 true 之后标题带下移到状态栏之下，背板仍由 `ignoreLayoutSafeArea` / `expandSafeArea` / 全屏窗口铺到最上沿，观感不变 |
+| 标题栏文字/图标跟随深浅色 | `hdsBar()` 里 `style.originalStyle.contentStyle` 与 `style.scrollEffectStyle.contentStyle` 同一份：`titleStyle.mainTitleColor / subTitleColor` = `Theme.tx()`（浅色 `#000000`、深色 `#FFFFFF`），`backIconStyle / menuStyle / subIconStyle` 的 `iconColor / textColor` 同值。两处必须都挂，只挂一边会「进页面是白的、滚一下才变黑」；页面都有 `@StorageLink('dark')`，系统切深浅色时 `build()` 重跑即重算颜色 |
+| 「很大空」＝状态栏被算了两遍 | 首屏留白统一只用 `Theme.BAR_H()`（= `NAV_H` 56vp + `statusH()`），不再额外加一次状态栏高度；`statusH/navIndH` 由 `Theme.insets()` 从 `getWindowAvoidArea` 的 px 除以 `display.densityPixels` 换算成 vp 写进 AppStorage，并监听 `avoidAreaChange`（折叠屏展开、横竖屏切换会变），取不到按 0 兜底 |
+| 首页「可下载 / 悬赏」筛选栏跟随滚动 | `tabs/StoreTab.ets` 的分段器和搜索框不再是 Column 里的固定头部，抽成 `@Builder filterBar()` 放进 `List` 的第一个 `ListItem`，跟应用卡片一起滚（对齐系统应用商店的手感）；加载失败时错误 + 「重试」也变成一个 `ListItem`。列表用 `contentStartOffset(Theme.BAR_H())` 避让标题栏，滚动时内容从半透明标题栏底下穿过；`List` 的 `Scroller` 由 Index 传入并 `bindToScrollable`，模糊才会跟着滚动联动。`DetailPage` 同理把 `padding({ top: Theme.BAR_H() })` 从外层 Column 挪进 `Scroll` 的内容 Column，让滚动区真正铺到屏幕顶 |
 | 深浅色只跟随系统 | `Theme.apply()` 读 `resourceManager` 的 colorMode 写进 `AppStorage` 的 `dark`（页面用 `@StorageLink('dark')` 重绘），`EntryAbility.onConfigurationUpdate` 让系统切换即时生效；应用内不做任何主题切换入口 |
 | 深色启动不闪白 | 启动窗口是系统画的，JS 还没跑，只能靠资源限定符：新增 `entry/src/main/resources/dark/element/color.json`，把 `bg/card/tx/tx2/line/blue/orange/seg` 整套刷成深色值，`module.json5` 的 `startWindowBackground: "$color:bg"` 在深色下即为纯黑。真窗口底色在 `onWindowStageCreate` 里用 `getMainWindowSync()` 同步调 `Theme.paint()` 抢在首帧前刷好（`getLastWindow` 是异步的，会闪白），`Theme.paintWindow()` 保留作异步兜底 |
+| 弹窗只用应用内卡片样式 | 系统 `ActionSheet` / `AlertDialog` 全部换成 `view/Dialogs.ets` 的 `@CustomDialog`：选项类用 `ChoiceDialog`（卡片 + 副标题 + 危险项标红 + 限高可滚动），提示类用 `TipDialog`（可带次级按钮），输入类用 `InputDialog` / `AccountDialog`。1.5 补齐最后两处：`DevicesPage` 的设备操作弹窗（原 `showActionSheet`）和 `DetailPage` 的悬赏 / 邮件缺失提示（原 `AlertDialog.show`） |
 
 ---
 
@@ -144,6 +153,7 @@ HarmonyWatchAssistant/
 | `HuaweiInstallPackageInspector` | `HapInspector` | `.hwt` / `.app` / `app.bin` 识别与载荷提取 |
 | `Img` | 系统 `Image(url)` | 鸿蒙图片组件自带内存+磁盘缓存，无需自建 LRU |
 | `Dl` 悬赏 | `DetailPage.bounty` | 邮箱 `harmonywatchapp@163.com`、`0.1 元`、`mailto:` 拉起邮件（失败复制邮箱） |
+| —（安卓靠 logcat） | `Log` + `LogPage` | 鸿蒙独有：内存环形缓冲记全量报文 + TLV 树，「我的 → 运行日志」查看并导出 txt，见第五章第 8 节 |
 
 ---
 
@@ -176,24 +186,24 @@ HarmonyWatchAssistant/
 | `sppConnect` 回调不返回 | 单次尝试 15s 超时，超时后迟到的 socket 立即关闭 |
 | 设备只支持 BLE | SPP 全部失败后自动回退 FE86 GATT 通道 |
 
-失败提示已翻译为中文，并在文案含"配对/通道"时于配对页显示「打开系统蓝牙设置」入口；「我的 → 诊断」新增通道类型、蓝牙开关、系统配对状态、最近错误码。
+失败提示已翻译为中文，并在文案含"配对/通道"时于配对页显示「打开系统蓝牙设置」入口；「我的 → 运行日志」页头带通道类型、蓝牙开关、系统配对状态、最近错误码。
 
 ### 2. 鉴权
 
 - 1/22 设备状态 → 1/51 安全协商（`mode` 由 `deviceSupportType` 推出：4→4，1/2/3/8→2）；
 - 完整 HiChain 四步：`isoSalt` / `peerAuthId` / `token` / `encAuthToken`，会话密钥 `HKDF(psk, randSelf‖randPeer, "hichain_iso_session_key")`，最终密钥 `hichain_return_key`；
-  - 回包解析（`HiChain.parse`）不认字段时**不再只报一句「解析失败」**：`HiStep` 带 `reason`/`keys`，把 payload 的真实键名、`errorCode`、`errorMessage`、原文前 200 字符一并吐到「需要鉴权」提示和诊断页的 `HiChain：` 行，方便按固件差异适配；
+  - 回包解析（`HiChain.parse`）不认字段时**不再只报一句「解析失败」**：`HiStep` 带 `reason`/`keys`，把 payload 的真实键名、`errorCode`、`errorMessage`、原文前 200 字符一并吐到「需要鉴权」提示和运行日志页头的 `HiChain：` 行，方便按固件差异适配；
   - 兼容三种已知形状差异：payload 被再包成 JSON 字符串、键直接挂在根上（无 payload 外层）、JSON 前后补 NUL/空白（`jsonSlice` 截第一个 `{` 到最后一个 `}`）；
   - 收尾应答只回 `returnCode`/`result`/`authResult` 而没有密文字段的固件，按第四步成功处理（此前一律落到「解析失败」）；
-  - `Tlv.parse` 增加 `cut` 标志，回包尾部有解不掉的剩余字节时在诊断里明确写「TLV 尾部被截断（分帧没收全）」，与「字段名不同」区分开；
+  - `Tlv.parse` 增加 `cut` 标志，回包尾部有解不掉的剩余字节时在日志里明确写「TLV 尾部被截断（分帧没收全）」，与「字段名不同」区分开；
   - 发出去的握手 JSON 全文按 `hiChain tx …` 落 hilog（`hdc shell hilog | grep WL`），逐步结果累加进 `hiTrace`。
 - HiChain Lite：`digestSecret` ⊕ `sha256(hex(PIN))`，`alg==1` 时走 PBKDF2(hex(key), hex(nonce), 1000, 256bit)；
 - PIN 由协议内部协商，**手表屏幕不会显示，用户无需（也无法）手动输入**，全部由 1/44 回包解密得到；
 - **PIN 解密（1/44 回包）**：密钥 `digestSecret(authVersion)`，密文取 tag1、IV 取 tag2，`encryptMethod==1` 走 AES-GCM，否则 AES-CBC/PKCS7（与安卓 `decryptPinCode → cryptTransaction(2, …)` 等价）。
   - 主路径与安卓行为严格一致：**只要解密不抛异常就采纳，不校验明文内容**——手表加密的可能是 16 字节协议随机数而非 6 位数字，早期版本强制「必须是数字/可打印」会误杀正确结果。
   - 主路径解出二进制时，再按「密钥 V1/V2/V3 × 算法 GCM/CBC-PKCS7/CBC-NoPadding × IV 原值/12/16/补零 × 字段正反」扫一遍候选，优先采纳像 PIN（全数字 4~8 位 / 可打印 ASCII / UTF-16LE 数字）的结果，并保留主路径结果兜底。
-  - 失败时把 `authVersion / encMethod / devType / authAlg / ct / siv / 候选明文` 写入「我的 → 诊断」，便于按固件差异继续收窄。
-  - `cryptoFramework` 在个别机型上调用对称解密会直接抛错（且被上层 catch 吞掉），此时自动退回**纯 ArkTS 实现的 AES-128-CBC**（`service/Aes.ets`，S 盒按 GF(2⁸) 定义生成，已在 Node 侧用真实固件数据交叉验证），保证 PIN 一定能解开；诊断页的 `AES 系统调用` 一行记录首次失败原因。
+  - 失败时把 `authVersion / encMethod / devType / authAlg / ct / siv / 候选明文` 写入运行日志页头，便于按固件差异继续收窄。
+  - `cryptoFramework` 在个别机型上调用对称解密会直接抛错（且被上层 catch 吞掉），此时自动退回**纯 ArkTS 实现的 AES-128-CBC**（`service/Aes.ets`，S 盒按 GF(2⁸) 定义生成，已在 Node 侧用真实固件数据交叉验证），保证 PIN 一定能解开；运行日志页头的 `AES 系统调用` 一行记录首次失败原因。
 - `authVersion` 从 1/1 的 tag5 第 2 字节取（安卓 `parseAuthVersion` 仅要求长度 ≥ 2，此处已对齐；此前误与 `serverNonce` 一起要求 ≥ 18，会导致取不到版本、用错摘要密钥）；
 - 绑定：1/15 `bondParams` → 1/14 `bond`，成功后密钥写入 preferences 供下次直连。
 - **多设备切换（"切表必掉鉴权、退出重进才好"的根因）**：`WatchLink` 是单例，安卓那边是每台表一个 `HuaweiGattSession`。`connect()` 现在会把上一台表的残留全部清掉：
@@ -243,26 +253,35 @@ HarmonyWatchAssistant/
 加密分块为 `TLV{ 124=1, 125=事务IV, 126=密文 }`；GCM 条件 `encryptMethod==1 || deviceSupportType==4`；
 `deviceSupportType != 4` 时 IV 末 4 字节为递增计数器。
 
-**UDID 的取法（和安卓版对齐）**：申请调试 Profile 时写进 `deviceList` 的 UDID 必须就是手表认的那个值，否则装到一半被手表侧回滚（图标出现又消失）。安卓原版是 `WatchDeviceIdentity.buildUid(serialNumber, address)` = `sha256Hex( upper(trim(序列号)) + upper(trim(地址去掉 " : )) )`，输出 64 位大写 hex；公式已用 GT 6（Atum-B19F）实测逐字节确认一致，**分歧全在「地址」这一项上**，同一块表三端各给一个：
+**UDID 的取法（和安卓版对齐）**：申请调试 Profile 时写进 `deviceList` 的 UDID 必须就是手表认的那个值，否则装到一半被手表侧回滚（图标出现又消失）。安卓原版是 `WatchDeviceIdentity.buildUid(serialNumber, address)` = `sha256Hex( upper(trim(序列号)) + upper(trim(地址去掉 " : )) )`，输出 64 位大写 hex；公式已用 GT 6（`Atum-B19F`，正式型号名 `WATCH GT 6`，见 55/2 的 `httpProxy /dataService/v1/user/dataSources` 回包）实测逐字节确认一致，**分歧全在「地址」这一项上**，同一块表各端各给一个：
 
 | 来源 | 值 | `sha256(SN + 值)` |
 | --- | --- | --- |
-| 安卓版配对地址 | `E0:77:26:CF:B8:22` | `F758D8CB…9117F6AE` ← 正确、装得上 |
+| 安卓版配对地址 = **手表 1/51 tag9** | `E0:77:26:CF:B8:22` | `F758D8CB…9117F6AE` ← 正确、装得上 |
+| 设备自报（55/1 明文回包 `deviceSn`） | 直接就是这个 64 位值 | `F758D8CB…9117F6AE` ← 与上行同值 |
 | 手表 1/7 tag34 自报 | `E0:78:26:CF:B8:22`（第 2 字节差 1） | `C93E5089…FEC2B5F2` |
 | 鸿蒙连接地址 | `64:DE:E0:6B:BA:0C`（另一张网口的虚拟地址） | `A2CD0E53…7ED572B` |
 
-也就是说：公式一样，但鸿蒙 App 拿不到安卓那侧的配对地址（三方只能读到会话用的虚拟地址），纯算必然对不上。现在 `handleProductInfo` 的处理是：
+也就是说：公式一样，1.3 之所以装不上，是因为它只看 1/7 tag34 和连接地址这两个错值，把 1/51 里那个真地址整包丢掉了。
+现在改成**候选列表**：同一次连接里所有能拿到 UDID 的地方都往一个池子里投，按可信度取最小的 rank，rank 更小的来源才允许覆盖已采纳的值（同级出现不同值只记日志、不来回改，避免握手值和 55 系推送互相打架）。`WatchLink.applyUdid(rank, from, val)` 是唯一的入口：
 
-- `WatchLink.macCandidates()` 造候选地址：tag34、连接地址、以及它们各自的**单字节 ±1..±4 邻值**、1/7 里其它长得像 MAC 的串（≤200 个，GT 6 实测出 98 个候选）；
-- 逐个算 `sha256(SN + 候选)`，谁等于「手工指定 UDID / 已存映射」就用谁，命中后写 `Store.knownUdid(mac)`（`udid_map_<MAC>`）；同时把这条差值学成规律 `Store.udidRule()`（这台表学到的是 `t34|1|-1`，即 tag34 第 2 字节减 1），换一块新表直接按规律取地址，不必再手工指定；
-- **存 UDID 的当场就反查**（`WatchLink.learnUdid()`，由「设备管理 → 手工指定 UDID / 手表蓝牙地址」调用，结果直接显示在提示里）——早期版本只在收到 1/7 时反查一次，「先连表 → 后填 UDID」这个顺序下必然学不到，表现就是手工值明明装得上、`buildUid` 却还是 tag34 那串；
-- **没有安卓手机时的正路：用户自己填**。设备管理里「手工指定 UDID / 手表蓝牙地址」这一个输入框同时收两种值：去掉分隔符正好 12 位十六进制 → 当作手表屏上（设置 → 系统 → 关于本机）的蓝牙 MAC，按安卓公式现算（`WatchLink.udidFromMac(序列号, 地址)` = `sha256(upper(SN) + upper(地址去 : -))`，序列号取这台表 1/7 回过的 tag9 / `DeviceRecord.serial`）；否则按 64 位 UDID 处理。算出来的值走同一条保存路径，所以顺带也会 `learnUdid()` 反查、落映射和规律；设备列表副标题现在会显示 `SN xxx`，方便核对用的是哪个序列号；
-- 一个都没命中时退回 tag34 原值，诊断页 `UDID 输入：sn=… addr=… tag34=… 用=<地址>(<来源>) 候选=<n> 规律=<rule> 映射=<known>`，另加 `产品信息 1/7：` 的完整标签转储（含字符串/十六进制），用于核对设备号到底来自哪一段；
-- 已确认 GT 6 **不会在 1/7 里直接报那个地址**：tag34 只有 `E0:78:26:CF:B8:22` 一个 MAC，另外 tag35 是两段 16 字节的 Base64（`g2PbVKKkQEdtU3isBLSujQ==` / `cSlsFiDW7AjSJdA526+4ng==`）、tag42 是 `TQ00-5RJ-025C23-003450` 这种内部编码，都不等于 `E0:77:26:CF:B8:22`；
-- 握手回包里的 `peerAuthId` **不再充当 UDID**（安卓版从不拿它当 uid），只记成 `udidPeer` 供对照 —— 上一版就是它抢先把 `this.udid` 覆盖成握手值，才让 GT 6 一直装不上；
-- 序列号按安卓口径处理：tag9 有就用 tag9，为空则回退这台表已存的序列号（`DeviceRecord.serial` 新增字段，`Store.upsertDevice` 不再用空值覆盖）；
-- `42/2`（固件播报应用状态：102=安装完成 / 105=删除完成 / 104=处理中）每条记进 `appStatusTrace`，显示在「我的 → 诊断」的 `应用状态播报 42/2` 行；
-- 操作口径：拿不到 UDID 就抄手表屏上的蓝牙地址填进「设备管理 → 点设备 → 手工指定 UDID / 手表蓝牙地址」，本 App 现算；有安卓手机时也可以直接抄安卓显示的 64 位 UDID。任一填法都只会做一次，之后这台表（以及按同规律的新表）自动对得上。
+| rank | 来源 `from` | 产生位置 | 说明 |
+| --- | --- | --- | --- |
+| 1 | `<sid>/<cid> deviceSn` | `handlePacket()` → `findDevSn()` | 任何明文回包体里出现 `"deviceSn":"<64 位 hex>"` 就直接采纳；GT 6 的 `55/1`（wechatDevice 推的 JSON）就是这个值，等于设备亲口把原版 UDID 告诉我们 |
+| 2 | `sha256(SN+1/51 tag9)` | `handleSecurityNegotiation()` 存 `peerMac` → `handleProductInfo()` 算 | **1/51 tag9 才是安卓 `buildUid` 用的配对地址**，旧代码只读 tag1/2/127，一直把它丢掉 |
+| 3 | `1/51 tag5` / `HiChain peerAuthId` | `handleSecurityNegotiation()` / `handleHiChain()` step1 | 握手给出的 64 位值；老表（FIT 2）可用，GT 6 的 `peerAuthId` 不是 AGC 认的那个值 |
+| 4 | `sha256(SN+1/7 tag34)` | `handleProductInfo()` | 1.3 的做法，保留成低优先级兜底 |
+| 5 | `sha256(SN+conn addr)` | `handleProductInfo()` | 最后兜底，几乎一定是错的，只为留一行日志 |
+| 6 | `本地记录` | `connectFlow()` 按 MAC 回退 | 连上之前先用这台表上次记下的 UDID 顶着，任何真实来源来了就把它盖掉 |
+
+- 地址清洗统一走 `WatchLink.cleanMac()`：去掉 `: - " 空格 NUL \t \r \n`、转大写，**必须正好 12 位十六进制**才返回，否则当没拿到；`sha256` 的输入是 `upper(trim(SN)) + 12 位大写地址`，与安卓 `buildUid` 同式。
+- `handleSecurityNegotiation()` 新增：存 `this.peerMac`（公开字段，`diag()` 里显示成 `手表真实地址（1/51 tag9）：`），没有 tag9 时打 `securityNegotiation 无 1/51 tag9，tags=[…]`。
+- `handleProductInfo()` 按上表构造 `MacCand[]` 逐个算并投池，最后打一行汇总 `udid sn=… 采用[…] … peerMac=… selfMac=… addr=…`；一个来源都没有时打 warn。
+- 运行日志页头新增 `手表真实地址（1/51 tag9）：` 与 `UDID 来源：` 两行；`HiChain：`、`产品信息 1/7：`、`应用状态播报 42/2` 照旧。
+- 多设备隔离、序列号口径（tag9 有就用、否则沿用 `DeviceRecord.serial`）、`Store.upsertDevice` 不用空值覆盖、`42/2` 播报记录全部保持不变。
+- 用导出日志跑过一遍真实序列：`本地记录(6)` → `1/51 tag5(3)` → `sha256(SN+1/51 tag9)(2)` 采纳 `F758D8CB…F6AE` → `1/7 tag34(4)` 忽略 → `连接地址(5)` 忽略 → `55/1 deviceSn(1)` 采纳同值，终值与实测可安装的 UDID 一致。
+- `42/2`（固件播报应用状态：102=安装完成 / 105=删除完成 / 104=处理中）每条记进 `appStatusTrace`，显示在运行日志页头的 `应用状态播报 42/2` 行。
+- 此前加的「传完自动回查列表并报安装被回滚」已按要求移除，只保留 `42/2` 播报记录。
 
 ### 6. 表盘替换法（鸿蒙 6.0.0.32+）
 
@@ -305,6 +324,39 @@ HarmonyWatchAssistant/
 - CMS：`SignedData` + `SHA256/ECDSA`，证书链按 issuer/subject 哈希排序（根→叶）；
 - 尾部：`"hw signed app   1000"` + int32 子长度；
 - 外层 ZIP 手写：`extract_version=10`、`create_system=DOS`、STORED、无 extra 字段。
+
+### 8. 日志（`common/Log.ets` + `pages/LogPage.ets`）
+
+排查 GT 6 这类「设备返回了什么我们没认出来」的问题时，hilog 不够用：单条内容有长度上限、
+系统环形缓冲区会被别的进程刷掉、出问题时手上没有数据线。所以现在日志有两个出口，
+`L.i/w/e/d` 同时写 hilog **和**进程内环形缓冲。
+
+- **环形缓冲**：`MAX_LINES=30000` / `MAX_CHARS=3000000`，超了只丢最旧的（保留最近 20000 行），
+  并统计「已滚出」行数，导出时能看出来是不是丢过；
+- **hilog 拆条**：单条超过 700 字符自动切成 `[n/m]` 多段发，避免尾部被吞；
+- **全量报文**：`L.verbose`（日志页可切，默认开）打开后，收发两侧各记一条
+  `TX/RX/RX(dec)` —— 头一行是方向 + `sid/cid` + 长度，后面是 `Tlv.tree()` 递归转储 + 完整 hex，
+  一个字节都不截；关掉退回旧的「前 96 字节摘要」；
+- **`Tlv.tree()`**（`Protocol.ets`）：一行一个标签，值能当 TLV 解开的自动递归展开（最深 6 层），
+  文本按文本打（判据是 UTF-8 能整段还原 + 无控制字符，所以中文设备名不会被当二进制），
+  二进制打完整 hex（每 48 字节换行），`parse` 解不动的尾巴由新增的 `Tlv.rest` 标出「N 字节未能解析」；
+- **链路层不留死角**：`onData` 收到就记一条 `RX-B`（传输层原始字节 + 完整 hex），
+  非 0x5A 开头的垃圾字节、坏帧、CRC 不匹配的帧全部带完整 hex 落日志——
+  这三种情况以前只打数字，正好是「手表回了但我们看不见」的那一段；
+- **专门补的三处原文**：`hiChain rx`（tag1 里的 JSON 原样打，没有 tag1 就打 TLV 树）、
+  `productInfo`（1/7 全标签树，日志页头仍保留一行式摘要，上限从 1400 提到 4000 字符）、
+  `42/2` 应用状态播报（完整树）；
+- **时间线标记**：`L.mark()` 在应用启动、开始连接、断开连接、切换全量开关、清空日志处插入分隔条，
+  导出后能一眼分清「连接 / 鉴权 / 列表 / 安装」各在哪一段；
+- **查看与导出**（我的 → 运行日志）：界面只渲染最近 1500 条且不超过 150KB（一条大报文就可能几十 KB，
+  全塞进 `Text` 会卡），导出走 `DocumentViewPicker.save()` 由用户选保存位置；
+  弹框前先安静地把全文写一份到应用沙箱 `files/logs/wl-log-<时间戳>.txt`，
+  保存框弹不出来（801 / 取消 / EPERM）也不至于白干，失败提示里直接给出沙箱路径，另有「复制」按钮兜底
+  （剪贴板上限 200K 字符，超出只拷尾部）。导出正文自带表头：手机型号、系统版本与 API、
+  通道、地址/序列号/UDID、`diag()` 的鉴权与错误上下文、日志统计。
+- **诊断页已删除（1.5）**：原来的「我的 → 诊断」（`pages/DiagPage.ets`）整页去掉，
+  `WatchLink.diag()` 一个字没改，改由 `LogPage` 在页头直接调用它渲染，导出文件同样以它开头——
+  信息一条没少，只是不再有第二个入口。代码里凡是提示「去诊断页看」的文案都改成「运行日志」。
 
 ---
 
@@ -354,8 +406,8 @@ HarmonyWatchAssistant/
 7. **华为 ID 抓取依赖 WebView Cookie**：与 Android 版一致，登录页改版可能导致正则匹配失败，此时页面不会自动返回，可点“已完成登录，立即读取”重试，或长按设备手动填写账号 ID。
 8. **系统配对需手工确认**：首次连接时手表会弹配对确认框，超时（约 20s）后会自动转直连尝试；若手表侧留着旧的失效配对记录，需先在系统蓝牙设置里"取消配对"再重连。
 9. **底部 tab 写死强效材质**：官方推荐低算力机型用 `ADAPTIVE` 自适应以免卡顿发热，这里按需求固定 `IMMERSIVE + EXQUISITE`——低端机上可能更吃 GPU，且用户「设置 → 桌面和个性化 → 沉浸光感」选弱档时最终观感仍会被系统收敛；不支持沉浸材质的设备设了不报错也不生效。
-10. **新型号（WATCH GT 6 等）握手回包字段未适配**：老表走完整 HiChain 四步正常，GT 6 在 1/40 回包上被判「解析失败」，说明它没按 `isoSalt/returnCodeMac/encAuthToken` 这套键名应答。当前版本已把回包的键名、`errorCode`、原文前缀显示到「我的 → 诊断」的 `HiChain：` 行，拿到真实形状后再补映射；在此之前不要凭猜测改握手报文。
-11. **GT 6 装完又回滚的根因已实测确认：不是公式错，是「地址」拿不到**。安卓 `buildUid(序列号, 配对地址)` 用的配对地址是 `E0:77:26:CF:B8:22`，而手表 1/7 tag34 自报的是 `E0:78:26:CF:B8:22`（第 2 字节差 1），鸿蒙侧连接用的是 `64:DE:E0:6B:BA:0C` —— 用后两者算出的 UDID 都进不了 AGC 的设备校验，Profile 一签错表就回滚。现在按候选地址反查 + 学习差值规律处理（见第五章第 5 节），首次仍建议手工指定一次：抄手表屏上的蓝牙地址（关于本机里的 MAC）让本 App 现算，或直接抄安卓显示的 64 位 UDID。此前加的「传完自动回查列表并报安装被回滚」已按要求移除，只保留 `42/2` 播报记录。
+10. **新型号（WATCH GT 6 等）握手回包字段仍未按老键名适配**：老表走完整 HiChain 四步正常；GT 6 曾经报过 1/40 回包「解析失败」，说明它没按 `isoSalt/returnCodeMac/encAuthToken` 这套键名应答，但在最新一份导出日志的会话里握手是正常走完的（`HiChain 握手完成 op=2`，全程 0 条 W/E、无坏帧 / CRC 丢弃），所以这条降级为「未复现、保留观测」。当前版本已把回包的键名、`errorCode`、原文前缀显示到运行日志页头的 `HiChain：` 行，并且「我的 → 运行日志」会把 1/40 回包 tag1 里的 JSON **原文完整**记下来（含 TLV 全标签树与完整 hex，可一键导出 txt），拿到真实形状后再补映射；在此之前不要凭猜测改握手报文。
+11. **GT 6 装完又回滚已定位，UDID 改为候选列表取法**。安卓 `buildUid(序列号, 配对地址)` 用的配对地址 `E0:77:26:CF:B8:22` **就在手表自己的回包里**——`1/51`（securityNegotiation 应答）的 **tag9**，带一个尾部 `0x00`；旧代码只读 1/51 的 tag1/2/127，把它整包丢掉了，才退到 1/7 tag34（`E0:78:26:CF:B8:22`，第 2 字节偏 1）和鸿蒙连接地址（`64:DE:E0:6B:BA:0C`）这两个错值。另外 `55/1`（`com.tencent.wechatrtos` / `hw.unitedevice.wechatDevice` 的解密回包）tag131 → tag7 的 JSON 里有 `{"productId":8240,"deviceSn":"F758D8CB…9117F6AE"}`，等于设备亲口把原版 UDID 报了出来。已确认 `sha256("5RJTQ25C23003450" + "E07726CFB822") == deviceSn`。现在按第五章第 5 节的 rank 表取值（`deviceSn` > `sha256(SN+1/51 tag9)` > 握手值 > `sha256(SN+tag34)` > `sha256(SN+连接地址)` > 本地记录），1.4 里加过的候选地址反查 / 差值规律学习 / 设备管理手工填 MAC·UDID 仍然全部撤销，**不加任何需要向华为申请的接口**。待真机验证：拿这版连一次 GT 6，看运行日志页头 `UDID 来源：` 是否为 `sha256(SN+1/51 tag9)` 或 `55/1 deviceSn`、`手表真实地址（1/51 tag9）：` 是否为 `E0:77:26:CF:B8:22`，再用这个值签 Profile 试装。1/7 里确认没有那个地址：tag34 只有 `E0:78:26:CF:B8:22`，tag35 是两段 16 字节 Base64，tag42 是 `TQ00-5RJ-025C23-003450`。此前加的「传完自动回查列表并报安装被回滚」已按要求移除，只保留 `42/2` 播报记录。
 
 ---
 
@@ -372,9 +424,231 @@ codelinter 0 error，仅 2 条 Dialogs 自定义组件的性能 warn（既有写
 证书这轮：Agc.ets 重写 ensureCert（空列表/无内置证书自动申请、两条通道都试、同公钥改认领、跳过过期证书、列表形状兼容），
 provision 改为证书+Profile 整体重试一次；assembleHap BUILD SUCCESSFUL，codelinter Agc.ets → No defects found
 实测机型：nova 15 Ultra（HarmonyOS 6 / API 26）+ HUAWEI WATCH FIT 2（鸿蒙 6.0.0.32+）
-UDID 这轮（v1.4 / versionCode 140）：HiChain.parse 加固 + 多设备状态重置 + UDID 取法对齐安卓 buildUid，
-最终按「用户自己填」收口：WatchLink.isMac() / udidFromMac(序列号, 地址) 现算，设备管理同一个输入框
-兼容 12 位 MAC 与 64 位 UDID，列表副标题显示 SN；曾试过的「读系统配对列表自动推算」已按要求整体回退。
-assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter WatchLink.ets / Store.ets / DevicesPage.ets / Models.ets → No defects；
-Node 复算 sha256("5RJTQ25C23003450" + "E07726CFB822") = F758D8CB…9117F6AE（大小写、带 : 或 - 三种写法都得同一值）
+UDID 这轮（1.4 已发）随后按要求整体撤销：WatchLink 的 macCandidates / resolveUdidAddress / learnUdid /
+udidFromMac 与 Store 的 udidFix / knownUdid / udidRule、设备管理的手工填 MAC·UDID 入口全部删除，
+handleHiChain 恢复「握手 peerAuthId 即 UDID」、handleProductInfo 恢复「udid 为空时 sha256(SN + tag34)」，
+即 1.3 的取法。保留：多设备鉴权隔离（connectFlow 状态重置 + 按 MAC 回退 UDID/序列号 + upsertDevice 不覆盖空值）、
+HiChain 响应解析加固与诊断行、42/2 播报、产品信息 1/7 转储。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter WatchLink / Store / DevicesPage / HiAuth / Protocol / Installer → No defects；
+解包核对 modules.abc：udid from peerAuthId / HiChain 响应无法识别 / 产品信息 1/7 在，
+手工指定 UDID / 手表蓝牙地址 / 已配对同名 均为 0 次命中
+
+日志这轮（在上一轮回退的基础上叠加，UDID 取法未动）：
+common/Log.ets 加进程内环形缓冲（30000 行 / 3000000 字符，超出丢最旧并计「已滚出」）、hilog 超 700 字符自动拆条、
+L.d/L.pkt/L.mark/L.hexAll/L.tail/L.dump/L.stats/L.clear 与 L.verbose 全量开关；
+Protocol.ets 新增 Tlv.tree() 递归转储 + Tlv.rest（未解析字节数），文本判据改为「UTF-8 可整段还原 + 无控制字符」；
+WatchLink.ets 的 TX / RX / RX(dec) 改走 pktLog()（头 + 全量树 + 完整 hex），onData 增加 RX-B 原始字节，
+垃圾字节 / 坏帧 / CRC 不匹配带完整 hex，hiChain 回包 JSON 原文、productInfo 全标签树、42/2 全标签树各补一条，
+连接与断开头尾加 L.mark；
+新增 pages/LogPage.ets（我的 → 运行日志，路由 name=`logs`）：全量报文开关、刷新 / 导出 / 复制 / 清空，
+导出先写沙箱 files/logs/wl-log-<时间戳>.txt 再弹 DocumentViewPicker.save()，失败时提示沙箱路径并可复制全文；
+界面渲染上限 1500 条 / 150KB。SDK 侧注意：本机 ArkUI 没有 `Switch` 组件（只有 `toggle.d.ts`），
+开关必须写 `Toggle({ type: ToggleType.Switch, isOn })`；`Text` 也不接受 `.selectable()`。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter Log / Protocol / WatchLink / LogPage / Index / MeTab → No defects；
+解包核对 modules.abc：运行日志 / 全量报文 / 已滚出 / productInfo tags= / hiChain rx tags= / RX-B /
+字节未能解析 / wl-log- / 日志已写沙箱 / 保存框没弹出来 均命中，
+手工指定 UDID / 手表蓝牙地址 / 已配对同名 仍为 0 次命中，udid from peerAuthId / HiChain 响应无法识别 仍在
+
+UDID 候选列表这轮（在回退 + 日志的基础上改 WatchLink.ets 一个文件）：
+新增 peerMac（1/51 tag9 清洗后的 12 位地址，公开）、udidRank / udidFrom，SRC_DEVSN=1 / SRC_151=2 / SRC_HICHAIN=3 /
+SRC_TAG34=4 / SRC_ADDR=5 / SRC_STORE=6 六级优先级，模块级 MacCand；
+新增 cleanMac()（去 : - " 空格 NUL \t \r \n 转大写，必须正好 12 位 hex）、applyUdid()（rank 更小才覆盖，
+同级不同值只打日志）、findDevSn()（>8192 字节直接跳过，先 indexOf('deviceSn') 再正则
+/deviceSn"\s*:\s*"([0-9a-fA-F]{64})"/）；
+handlePacket() 开头投 deviceSn（rank1，覆盖 55/1 解密回包及任何明文回包）、handleSecurityNegotiation() 存 peerMac
+并投 tag5（rank3）、handleProductInfo() 构造 MacCand[] 逐个 sha256 后投池（rank2/4/5）+ 汇总日志、
+handleHiChain() step1 改走 applyUdid（仅来源确实是 peerAuthId 时才写设备记录）、connectFlow() 重置 peerMac
+并把本地记录记成 rank6、diag() 加 手表真实地址 / UDID 来源 两行。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter WatchLink / Log / Protocol / LogPage / Index / MeTab → No defects；
+解包核对 modules.abc：sha256(SN+1/51 tag9) / sha256(SN+1/7 tag34) / sha256(SN+conn addr) / peerMac(1/51 tag9) /
+udid 采用[ / 忽略候选[ / udid 换来源 / udid sn= / deviceSn / HiChain peerAuthId / 本地记录 / UDID 来源 / 手表真实地址
+各命中，旧串 udid from peerAuthId 已为 0 次命中，产品信息 1/7 / HiChain 响应无法识别 仍在；
+手工指定 UDID / 手表蓝牙地址 / 已配对同名 / udid_fix_ / udid_map_ / udid_rule 仍全为 0 次命中。
+离线用真实导出日志复放优先级链，终值 = F758D8CB…9117F6AE（= 55/1 deviceSn = sha256(SN+1/51 tag9)），与实测可安装值一致。
+
+1.5 这轮（版本号 / 删诊断页 / 原生标题栏 / 弹窗统一）：
+AppScope/app.json5 → versionCode 150、versionName "1.5"；
+删除 pages/DiagPage.ets，Index.ets 去掉它的 import 与 pageMap 'diag' 分支，MeTab 去掉「诊断信息」行与跳转分支，
+`WatchLink.diag()` 不动、改由 LogPage 页头渲染，服务层里「去诊断页看」的提示文案统一改成「运行日志」
+（WatchLink 的 PIN 解密失败提示、Installer 的读不到 UDID 提示，以及 HiAuth / Crypto 的注释）；
+顶部改系统原生标题栏：Theme 新增 navTitle()（backgroundBlurStyle=BlurStyle.COMPONENT_THICK、barStyle=BarStyle.STANDARD），
+Index 用 Navigation.title({main,sub}) + titleMode(Full) 按 tab 切换标题并删掉三个 tab 自绘的大标题行，
+DevicesPage / LogPage / AppManagerPage / PairPage / HuaweiIdPage / InstallCheckPage / DevEcoLoginPage / DetailPage
+全部改成 NavDestination.title(...)，自绘「‹」返回按钮与 .hideTitleBar(true) 清零，
+AppManagerPage 的「安装 / 刷新」迁到 .menus()；
+DevicesPage 的设备操作弹窗由 showActionSheet 换成 ChoiceDialog（无 UDID 时前两项置灰），
+DetailPage 两处 AlertDialog.show 换成 TipDialog（tipBox 增加 cancel/cancelThen 两个可选参数以承接「复制邮箱」）。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter Index / DevicesPage / LogPage / AppManagerPage / DetailPage /
+PairPage / HuaweiIdPage / InstallCheckPage / DevEcoLoginPage / MeTab / DeviceTab / StoreTab / Theme
+→ 0 error，仅 StoreTab.ets:43 一条既有的「循环里读状态变量」warn（本轮未改动的 filtered()）；
+解包核对 modules.abc：诊断信息 / ‹ 返回 均 0 次命中，运行日志 4 次、同步到 AGC 并申请 Profile / 删除记录 /
+打开邮件 / 复制邮箱 命中，UDID 候选列表那批串（sha256(SN+1/51 tag9) / UDID 来源 / 手表真实地址 / deviceSn）仍在，
+手工指定 UDID / 已配对同名 / udid from peerAuthId 仍为 0；
+pack.info 与 HAP 内 module.json 均为 versionCode 150 / versionName 1.5，.app 内嵌 hap 与独立 hap 的 modules.abc 逐字节一致；
+
+1.5 顶部二次修正（真机反馈：主界面标题栏占位太大且不透明、子页返回键没用新 API）：
+Theme.navTitle() 由 backgroundBlurStyle=COMPONENT_THICK + BarStyle.STANDARD 改成
+BarStyle.STACK + backgroundEffect{ radius:24, color:'#80FFFFFF' / '#801C1C1E' }（STACK 让内容顶到标题栏底下，
+backgroundEffect 才有东西可糊，alpha 直接控制透明度）；
+Index 的 .titleMode 由 NavigationTitleMode.Full 改 Mini，所有标题（根 + 8 个子页）sub 一律留空，
+原先塞进副标题的说明文案搬回页面内容（DeviceTab 配对提示、InstallCheckPage 说明、LogPage 统计行 this.info、
+AppManagerPage 卸载/菜单提示、DevEcoLoginPage 登录状态行）；
+新增 Theme.NAV_H = 56，三个 tab 与八个子页内容容器的 padding.top 全部加上它，避免 STACK 下首行被标题栏盖住；
+返回键改新 API：Theme.navBack() 用 SymbolGlyphModifier($r('sys.symbol.chevron_backward')) + fontColor，
+每个子页 .backButtonIcon(Theme.navBack(), '返回')（API 19 两参重载，系统符号图标；官方限制不能用 fontSize 改尺寸）。
+SymbolGlyphModifier 必须从 @kit.ArkUI 显式 import，不是全局声明，否则报 “only refers to a type”。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL（首轮因 SymbolGlyphModifier 未 import 编译失败，补 import 后通过）；
+codelinter 13 个文件 → 0 error，仍只有 StoreTab.ets:43 那条既有 warn；
+解包核对 modules.abc：backButtonIcon / navBack / navTitle / backgroundEffect / titleMode 均命中
+（$r 系统资源编成数字 id，abc 里搜不到 chevron_backward 属正常，SDK sysResource.js 里该符号 id=125833534）；
+诊断信息 / 为你的智能手表精选 均 0 次命中，运行日志 4 次，版本仍是 150 / 1.5。
+产物 HarmonyWatchAssistant-1.5-unsigned.hap 1528234 B（sha256 e8f651faf6240061…ba284564）、
+HarmonyWatchAssistant-1.5-unsigned.app 1529618 B（sha256 ff0b0ba64834f1f6…98d5128d）。
+
+1.5 顶部三次修正（真机反馈：上一版还是没用最新 API）：
+按 API 26 / HarmonyOS 7.0 的「沉浸光感」系统材质改 `Theme.navTitle()`——
+`NavigationTitleOptions` 新增字段 `systemMaterial?: Material`（navigation.d.ts:2009，@since 26.0.0），
+传入 `new uiMaterial.ImmersiveMaterial({ style: ULTRA_THIN, colorInvert: true, interactive: true, lightEffect: {} })`，
+`import { window, SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI'`（声明在本机 SDK ets/api/@ohos.arkui.uiMaterial.d.ts）。
+材质对象存成 `private static readonly NAV_MATERIAL` 只建一次，避免运行时改参数触发材质重算；
+`backgroundEffect` 保留作整条背板 + 不支持材质机型的兜底，`barStyle: BarStyle.STACK` 不变；
+`module.json5` 不加 `ohos.arkui.UIMaterial.state` 这条 metadata（不配 = DEFAULT，DEFAULT/ENABLE 下组件级材质都生效；
+写 enable 会连带 Dialog/Toggle/Select/Slider/悬浮 TabBar 换皮肤，超出本次范围）。
+只改 `common/Theme.ets` 一个文件，根页与 8 个子页共用 `Theme.navTitle()` 自动全生效。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL（API 26 SDK 认这个字段，无新增告警）；
+codelinter Theme.ets → No defects found in your code；
+解包核对 modules.abc：systemMaterial 2 次、ImmersiveMaterial 1 次、NAV_MATERIAL 1 次、ULTRA_THIN 1 次、
+navTitle 3 次、backgroundEffect 1 次，`@ohos:arkui.uiMaterial` 模块引用 1 次（导入解析到系统模块）；
+pack.info 仍是 versionCode 150 / versionName 1.5、apiVersion compatible=26 target=26。
+产物 HarmonyWatchAssistant-1.5-unsigned.hap 1528913 B（sha256 f6b55497fd07bae3…2982b7d9）、
+HarmonyWatchAssistant-1.5-unsigned.app 1530297 B（sha256 001b353e8ff84cf0…1d5a3994）。
+
+1.5 顶部四次修正（真机反馈：透明效果还是不对、最顶部不沉浸导致显示成一个长条、筛选栏要跟随滑动）：
+先确认「长条」的根因——上一版窗口是 `setWindowLayoutFullScreen(false)`，状态栏那一条由系统画实色，
+半透明背板 / 系统材质只能画在它下面，所以永远是一根短条而不是整屏通透。改动分四块：
+1) `Theme.paint()` 改 `setWindowLayoutFullScreen(true)`（失败只打日志）+ `statusBarColor/navigationBarColor: '#00000000'`，
+   状态栏图标颜色仍按深浅色给 `statusBarContentColor`；
+2) 新增 `Theme.insets(win)`：`getWindowAvoidArea(TYPE_SYSTEM / TYPE_NAVIGATION_INDICATOR)` 返回的是 **px**，
+   按 `display.getDefaultDisplaySync().densityPixels` 换算成 vp 写入 AppStorage `statusH` / `navIndH`，
+   并只挂一次 `win.on('avoidAreaChange')` 跟随折叠屏展开与旋转；配套 `Theme.statusH()` / `navIndH()` / `BAR_H()`；
+3) 标题栏改成**自定义标题**：`common/Theme.ets` 导出全局 `@Builder BarTitle(text, leading)`（铺满标题栏 + 垂直居中，
+   子页 leading=0 由系统给返回键留位，首页 leading=20），9 页各自 `barTitle()` 返回
+   `{ builder, height: Theme.BAR_H() }`；普通标题拿不到高度，这是唯一能把背板撑到屏幕最上沿的写法。
+   根页同时删掉 `.titleMode(Mini)`（官方：自定义 height 生效后 titleMode 不生效）；
+4) `Navigation` / `NavDestination` 全部加 `.ignoreLayoutSafeArea([SYSTEM],[TOP,BOTTOM])`——官方明确生效前提是
+   「标题栏需隐藏或设为 STACK」，与 `barStyle: BarStyle.STACK` 配套；悬浮 tab 的 `barBottomMargin` 改 `14 + navIndH`；
+   8 个子页 + 3 个 tab 里所有 `Theme.NAV_H` 换成 `Theme.BAR_H()`，每页补 `@StorageProp('statusH')` 触发重算。
+另：StoreTab 的「可下载应用 / 悬赏应用」分段器与搜索框抽成 `@Builder filterBar()` 塞进 `List` 第一个 `ListItem`
+（错误 + 重试同样变成 ListItem），外层不再 `padding.top`，改 `List.contentStartOffset(Theme.BAR_H())`，
+首屏避让照旧、滚动时内容能从半透明标题栏底下穿过。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter 12 个文件 → 0 error，仅 StoreTab 那条既有 warn
+（hp-arkui-no-state-var-access-in-loop，行号因插入代码从 43 变 44）；
+解包核对 modules.abc：ignoreLayoutSafeArea / contentStartOffset / BarTitle / BAR_H / statusH / navIndH /
+avoidAreaChange / setWindowLayoutFullScreen / systemMaterial / ImmersiveMaterial 全部命中，
+.app 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 16105c3720002fce…）。
+真机未验证的点：自定义标题会不会与系统返回键重叠（官方称显示返回图标时 paddingStart 仍生效）、
+状态栏区域内的事件被系统拦截是否影响标题栏点击。若还是不对，备选路线是整套换 `@kit.UIDesignKit` 的
+`HdsNavigation` / `HdsNavDestination`（`TitleBarStyleOptions.systemMaterialEffect` + `ignoreLayoutSafeArea`
+可让标题栏模糊直接铺到状态栏），代价是 9 个页面的 API 全换。
+产物 HarmonyWatchAssistant-1.5-immersive-unsigned.hap 1560022 B（sha256 561a5b5fc7241925…8a589bb0）、
+HarmonyWatchAssistant-1.5-immersive-unsigned.app 1561406 B（sha256 5ca22d664dafee09…d8ffce86）。
+
+1.5 顶部五次修正（真机反馈：透明还是不对 / 顶部不沉浸是一根长条 / 模糊不是最强 / 文字太小 / 返回键不是沉浸光感 / 很大空）：
+按上一轮留下的备选路线整体切到 `@kit.UIDesignKit` 的 `HdsNavigation` / `HdsNavDestination`——
+官方《沉浸光感》最佳实践就是这条路线，且标题栏**整条背板**的材质能力只在 HDS 组件上开放，
+原生 `NavigationTitleOptions.systemMaterial` 只管返回键背板 / menu 背板 / menu「更多」弹窗背板，
+`ULTRA_THIN` 在浅色页上几乎看不出来（= 反馈里的「返回键不是沉浸光感」）；
+原生 `NavigationAttribute` 也没有 `bindToScrollable`（只有 `NavDestinationAttribute` 有），
+根页标题栏的滚动模糊根本联动不了（= 反馈里的「模糊不是最强」）。改动：
+1) `common/Theme.ets`：删掉 `navTitle()` / `NAV_MATERIAL`（`uiMaterial.ImmersiveMaterial`）/ `navBack()`
+   （`SymbolGlyphModifier`）/ 全局 `@Builder BarTitle`，新增 `hdsBar(mainTitle, menu?)` 与 `hdsTextMenu(items)`；
+   `window/display/LengthMetrics` 仍从 `@kit.ArkUI`，另 import `hdsMaterial, BlurStrategy, ScrollEffectType,
+   TitleSize, TextStyleMode` 等自 `@kit.UIDesignKit`；`paint()` / `insets()` / `statusH()` / `navIndH()` /
+   `BAR_H()` 保留（窗口全屏与底部悬浮 tab 仍要用）。
+2) `hdsBar()` 参数：`style.scrollEffectOpts` = `IMMERSIVE_GRADIENT_BLUR`（6.1.0(23)，官方「模糊区域更大、过渡更自然、
+   沉浸感更强」）+ start/end 0vp/56vp；`scrollEffectStyle.backgroundStyle` = `blurRadius: 128`（该字段取值 0~128，
+   仅 GRADIENT_BLUR / IMMERSIVE_GRADIENT_BLUR 生效，默认 12/16）+ `maskExtraHeight: 56`（后改 0，见「七次修正」），`originalStyle` 同给 blurRadius，
+   **不给 backgroundColor**（配了会盖掉滚动模糊）；`blurStrategy: ENABLE` 强制不降级；
+   `systemMaterialEffect` = IMMERSIVE + EXQUISITE，与底部 `HdsTabs` 同档；
+   `content.title.mainTitleSize: TITLE_ML` 解决「文字太小」；
+   `enableComponentSafeArea: false`（内容能钻到标题栏底下）；`avoidLayoutSafeArea` 初版留默认 false，
+   真机反馈「文字错位」后改 true，见下一条。
+3) `pages/Index.ets`：`Navigation` → `HdsNavigation(this.stack)`，`.title(this.barTitle(), Theme.navTitle())` →
+   `.titleBar(Theme.hdsBar(随 tab 变的标题))`，补 `.titleMode(HdsNavigationTitleMode.MINI)`、`.hideBackButton(true)`、
+   `.bindToScrollable([scStore, scDev, scMe])`；三个 Scroller 在 Index 里建好下传给 `StoreTab`（`List` 的 scroller） /
+   `DeviceTab`、`MeTab`（`Scroll(this.sc)`）。
+4) 8 个子页：根容器 `NavDestination` → `HdsNavDestination`，去掉 `.title() / .backButtonIcon()`，
+   改 `.titleBar(Theme.hdsBar('…'))`；有滚动容器的 6 页（Log / Detail / AppManager / Pair / Devices / InstallCheck）
+   各建 `private sc: Scroller` 挂到自己的 `List`/`Scroll` 上并 `.bindToScrollable([this.sc])`；
+   `HuaweiIdPage`（无滚动容器）与 `DevEcoLoginPage`（Web）不绑；
+   `AppManagerPage` 的 `.menus(NavigationMenuItem[])` 换成 `titleBar.content.menu`（`Theme.hdsTextMenu`）。
+5) 「很大空」的根因是状态栏被算两遍：上一版自绘标题栏排在状态栏下面（实占 40+96），页面内容又自己加
+   `padding.top = 20 + BAR_H`。现在标题栏高度由系统按 MINI 档给（56 + 状态栏），首屏留白统一只加一次 `Theme.BAR_H()`；
+   `DetailPage` 另把 `padding({ top: Theme.BAR_H() })` 从外层 Column 挪进 `Scroll` 的内容 Column，滚动区真正铺到顶。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警（仅 getContext / userAgent 等既有弃用提示）；
+codelinter Theme / Index / LogPage / DetailPage / AppManagerPage → No defects found，
+其余 8 个文件仅 StoreTab 那条既有 warn（hp-arkui-no-state-var-access-in-loop，插码后行号 44→46）；
+解包核对 modules.abc：hdsBar / HdsNavDestination / bindToScrollable / titleBar / IMMERSIVE_GRADIENT_BLUR 均命中，
+navTitle / BarTitle 0 次命中（旧写法已清干净）；`.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致
+（sha256 ba5d435c3414bf2a…）。
+官方 FAQ 的既有约束，真机看效果时先记住：材质透光要「有内容穿过标题栏」才看得见，滚动到顶时标题栏后面是纯色背景，
+看着像「没效果」属正常；沉浸光感开启后除弹窗类组件、Slider、Toggle 外，其他组件仅在 Navigation/NavDestination 标题栏、
+或 `barPosition=End` 的横向 Tabs 底部 TabBar 中生效。
+仍需真机验证：`navDestination(this.pageMap)` 里带构造参数的自定义组件在 HDS 下是否正常出页、
+标题栏背板在 `avoidLayoutSafeArea:true` 下是否仍铺到屏幕最上沿（若状态栏那一格变成没模糊的空档，
+说明 HDS 把整条栏一起下移了，那就回到「一根长条」，得改回 false + 手动给 `content.title` 加顶距）。
+产物 HarmonyWatchAssistant-1.5-hdstitle-unsigned.hap 1552655 B（sha256 5df39109b623dee5…a68d1d0f）、
+HarmonyWatchAssistant-1.5-hdstitle-unsigned.app 1554039 B（sha256 8234e7e3c764eb4f…775e34ab）。
+
+1.5 顶部六次修正（真机反馈：模糊好了、按钮也行了，但**标题文字错位、跑到状态栏上面**）：
+根因是 `hdsBar()` 沿用了 HDS 默认值 `avoidLayoutSafeArea: false`。官方参考文档写得很直白——
+「是否需要标题栏主动避让安全区，默认 false：不需要标题栏主动避让安全区」，
+即整条标题内容带（主标题 + 返回键 + menu）从 y=0 起画，于是标题压住状态栏的时间/电量。
+华为论坛的结论也一致：「`avoidLayoutSafeArea: true` 只让 HdsNavigation 标题栏避让状态栏；
+`ignoreLayoutSafeArea` 保持整个背景沉浸」——**背景延伸与内容避让是两件事**，上一轮把 false 当成
+「让背板铺到顶」的开关是误读，背板铺到顶实际由组件的 `.ignoreLayoutSafeArea([SYSTEM],[TOP,BOTTOM])`
++ `.expandSafeArea()` 和 `Theme.paint()` 的 `setWindowLayoutFullScreen(true)` 负责。改动只有一处值：
+1) `common/Theme.ets`：`hdsBar()` 的 `avoidLayoutSafeArea` false → `true`；
+   `BAR_H()` 语义不变（仍 = `NAV_H` 56 + `statusH()`），因为 `enableComponentSafeArea` 保持 false，
+   标题栏没被登记成组件级安全区，内容区依旧从 y=0 起算，首屏留白仍由各界面自己加一次 `BAR_H()`。
+   顺带把 `paint()` / `BAR_H()` / `hdsBar()` 与 9 个页面里那些「avoidLayoutSafeArea 默认 false → 背板铺到最上沿」
+   的注释改成实际负责的 API，避免下次又照着错的注释改回去。
+2) 没有引入 `systemBarStyle()`：官方明确「不建议混合使用 `systemBarStyle` 和 `setWindowSystemBarProperties`」，
+   本工程状态栏颜色走 `Theme.paint()` 里的 `setWindowSystemBarProperties`。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警；codelinter Theme / Index / DevicesPage →
+No defects found；解包核对 modules.abc：`avoidLayoutSafeArea` 命中，`navTitle` / `BarTitle` 仍 0 命中，
+`.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 19f93d5e858f3210…462a84b82）。
+产物 HarmonyWatchAssistant-1.5-hdstitle-unsigned.hap 1552658 B（sha256 6a051787eac2535d…b69855b9）、
+HarmonyWatchAssistant-1.5-hdstitle-unsigned.app 1554042 B（sha256 892e8039711db999…ef51e3b99）。
+
+1.5 顶部七次修正（真机反馈：模糊和按钮都对了，但**模糊范围太大，刚进页面正文就被糊住**）：
+`avoidLayoutSafeArea: true` 之后标题不再压状态栏，剩下的观感问题出在模糊蒙层的高度。
+官方 `HdsNavigationBackgroundStyle.maskExtraHeight` 的定义是「实际蒙层高度 = 标题栏高度 + maskExtraHeight，
+默认 32」，而上一轮为了「模糊带往下多伸一点」显式写了 **56**，等于在标题栏（状态栏 + 56）底下又糊了 56vp，
+页面第一行正文（如 DevicesPage 的「共 N 台设备…」）在还没滚动时就被蒙层盖住糊掉了。
+改动：`Theme.hdsBar()` 里 `scrollEffectStyle.backgroundStyle.maskExtraHeight` 56 → **0**，
+蒙层严格收在标题栏自身高度内；`blurRadius: 128` 与 `IMMERSIVE_GRADIENT_BLUR` 不动（模糊强度是用户认可的）；
+`blurEffectiveStartOffset/EndOffset` 0vp/56vp 也不动——那两个是**滚动距离阈值**（内容滚过多远完成透明↔模糊的过渡，
+官方给 IMMERSIVE_GRADIENT_BLUR 的默认就是 56vp），跟蒙层高度无关，不是本问题的开关。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警；codelinter Theme → No defects found；
+解包核对 `.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 05d5607e98cf3a85…13381cca）。
+产物 HarmonyWatchAssistant-1.5-hdstitle-unsigned.hap 1552660 B（sha256 f4798fa79482107e…11f10517）、
+HarmonyWatchAssistant-1.5-hdstitle-unsigned.app 1554044 B（sha256 b2799aef1fefc593…659f86d41）。
+
+1.5 顶部八次修正（标题栏文字/图标按深浅色给）：
+真机截图里浅色模式下主标题、返回箭头都是白的，靠模糊背板的对比度才勉强认得出——`Theme` 里从没给 HDS 标题栏
+传过颜色，HDS 默认按深色底给白字。补 `Theme.hdsBar()` 的 `contentStyle`（`HdsTitleBarContentStyle`）：
+`titleStyle.mainTitleColor / subTitleColor` = `Theme.tx()`（浅色 `K.TX` #000000 / 深色 `K.D_TX` #FFFFFF），
+`backIconStyle / menuStyle / subIconStyle` 共用一份 `HdsNavigationIconItemStyle{ iconColor, textColor }` 同值；
+**同时挂给 `style.originalStyle` 和 `style.scrollEffectStyle`**——前者是未滚动态、后者是滚动生效态，
+只挂一边会出现「一进页面白字、滚一下才变黑」的跳色。深浅色切换靠各页面都有的 `@StorageLink('dark')`
+触发 `build()` 重跑，`hdsBar()` 在 build 里调用，颜色自然重算，不需要额外监听。
+新增 import `HdsTitleBarContentStyle, HdsNavigationTitleStyle, HdsNavigationIconItemStyle`（均在 `@kit.UIDesignKit` 导出）。
+没动 `systemBarStyle()`：状态栏文字颜色仍由 `Theme.paint()` 的 `setWindowSystemBarProperties` 按深浅色给。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警（Theme.ets 那条「Function may throw exceptions」
+是原有的 `setWindowBackgroundColor`，只因加 import 行号从 58 → 61）；codelinter Theme → No defects found；
+解包核对 modules.abc：`contentStyle / titleStyle / mainTitleColor / backIconStyle / menuStyle` 全部命中，
+`.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 354edd7c06d3bab9…7c5035e0）。
+产物 HarmonyWatchAssistant-1.5-hdstitle-unsigned.hap 1553622 B（sha256 41321be6bc5caa28…63d06b4e7）、
+HarmonyWatchAssistant-1.5-hdstitle-unsigned.app 1555006 B（sha256 ee4c81d7aef53ef4…03586847）。
 ```

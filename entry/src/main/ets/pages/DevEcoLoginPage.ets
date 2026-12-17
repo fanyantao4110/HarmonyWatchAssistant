@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { DevEcoAuth } from '../service/DevEcoAuth';
 
@@ -17,6 +18,7 @@ const DESKTOP_UA: string =
 export struct DevEcoLoginPage {
   @Consume('navStack') stack: NavPathStack;
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State url: string = '';
   @State hint: string = '正在准备登录环境…';
   @State done: boolean = false;
@@ -66,17 +68,11 @@ export struct DevEcoLoginPage {
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Column() {
-        Row() {
-          Text('‹').width(40).height(40).textAlign(TextAlign.Center)
-            .fontSize(26).fontColor(Theme.tx()).backgroundColor(Theme.card()).borderRadius(20)
-            .onClick(() => this.stack.pop())
-          Text('登录 DevEco 账号').fontSize(18).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            .layoutWeight(1).margin({ left: 12 })
-          Text(this.done ? '已完成' : '登录中')
-            .fontSize(12).fontColor(this.done ? Theme.blue() : Theme.tx2())
-        }.width('100%').padding({ left: 16, right: 16, top: 12 })
+        Text(this.done ? '登录已完成' : '登录中…')
+          .fontSize(12).fontColor(this.done ? Theme.blue() : Theme.tx2())
+          .width('100%').padding({ left: 16, right: 16, top: Theme.BAR_H(), bottom: 2 })
 
         Text(this.hint).fontSize(12).fontColor(Theme.tx2())
           .width('100%').padding({ left: 16, right: 16, top: 6, bottom: 6 })
@@ -128,7 +124,10 @@ export struct DevEcoLoginPage {
       .width('100%').height('100%').backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('登录 DevEco 账号'))
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

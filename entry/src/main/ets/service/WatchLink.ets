@@ -13,6 +13,19 @@ import { FaceReplaceState, ReplaceAction, ReplacePhase, WatchfaceReplace } from 
 import { HiAuth, HiChain, HiSession } from './HiAuth';
 
 /** 一次进行中的表盘替换事务：状态机 + 冻结的载荷 */
+/** UDID 候选：一个地址来源（可信度 rank + 来源名 + 归一化后的 12 位十六进制地址） */
+class MacCand {
+  rank: number;
+  from: string;
+  mac: string;
+
+  constructor(rank: number, from: string, mac: string) {
+    this.rank = rank;
+    this.from = from;
+    this.mac = mac;
+  }
+}
+
 class FaceTx {
   state: FaceReplaceState;
   payload: Uint8Array;
@@ -51,17 +64,6 @@ interface HiRoot {
 class PinGuess {
   strict: Uint8Array | undefined = undefined;
   loose: Uint8Array | undefined = undefined;
-}
-
-/** buildUid 地址候选项（见 WatchLink.macCandidates） */
-class UdidCand {
-  mac: string = '';
-  why: string = '';
-  /** t34 / addr / tag —— 这个地址是从哪儿来的 */
-  base: string = '';
-  /** 改动的字节下标，-1 表示原样 */
-  idx: number = -1;
-  diff: number = 0;
 }
 
 /**
@@ -190,17 +192,31 @@ export class WatchLink {
   serial: string = '';
   model: string = '';
   udid: string = '';
-  /** 握手 peerAuthId，只作诊断对照（安卓版从不拿它当 UDID） */
-  private udidPeer: string = '';
-  /** sha256(SN + 连接地址) —— 安卓版 WatchDeviceIdentity.buildUid 的算法 */
-  private udidGuess: string = '';
-  /** buildUid 实际吃进去的两个输入串，诊断页拿它和安卓版逐字对答案 */
-  private udidInput: string = '';
-  /** 1/7 tag34 自报 MAC，手工指定 UDID 时要拿它反查地址 */
-  private selfMac: string = '';
-  /** 本次 1/7 造出的候选地址，UDID 反查复用 */
-  private udidCands: UdidCand[] = [];
-  /** 1/7 回包的完整标签转储，用来找手表到底在哪一段里报了真正的设备号 */
+  /**
+   * 1/51 securityNegotiation 应答 tag9 里手表报的**真实蓝牙地址**。
+   * GT 6 实测：这里才是安卓 buildUid 用的配对地址（E0:77:26:CF:B8:22），
+   * 1/7 tag34 自报的 E0:78:... 第 2 字节偏 1，系统连接地址 64:DE:... 是虚拟地址，
+   * 拿后两者算 UDID 都会签错表 → 装完自动回滚。
+   */
+  peerMac: string = '';
+  /**
+   * UDID 候选来源优先级（数字越小越可信），见 applyUdid()：
+   *   1 设备在 55 系服务里自报的 deviceSn —— 和安卓版 buildUid 结果逐字符相同，最硬
+   *   2 sha256(序列号 + 1/51 tag9 的真实配对地址)
+   *   3 HiChain 握手 peerAuthId —— FIT 2 上是好用的，GT 6 上是另一套身份，会签错表
+   *   4 sha256(序列号 + 1/7 tag34 自报地址) —— GT 6 这里比 tag9 差 1 个字节
+   *   5 sha256(序列号 + 系统连接地址) —— 虚拟地址，最后兜底
+   *   6 本地记录里上次存的值
+   */
+  private udidRank: number = 9;
+  private udidFrom: string = '';
+  private static readonly SRC_DEVSN: number = 1;
+  private static readonly SRC_151: number = 2;
+  private static readonly SRC_HICHAIN: number = 3;
+  private static readonly SRC_TAG34: number = 4;
+  private static readonly SRC_ADDR: number = 5;
+  private static readonly SRC_STORE: number = 6;
+  /** 1/7 回包的完整标签转储，用来看手表到底在哪一段里报了设备号 */
   private prodDump: string = '';
   apps: WatchItem[] = [];
   faces: WatchItem[] = [];
@@ -335,7 +351,7 @@ export class WatchLink {
     Store.init(ctx);
   }
 
-  /** 诊断页用的运行时通道状态（对应 2900099 这类连接问题的排查） */
+  /** 运行日志用的运行时通道状态（对应 2900099 这类连接问题的排查） */
   diag(): string {
     let s = '通道：' + (this.transport.length === 0 ? '未连接' : this.transport.toUpperCase()) + '\n';
     s += '蓝牙开关：' + (WatchLink.btOn() ? '已开启' : '未开启') + '\n';
@@ -356,6 +372,12 @@ export class WatchLink {
       s += '系统配对：' + ps + '\n';
     }
     s += '最近错误码：' + this.lastCode + '\n';
+    if (this.peerMac.length > 0) {
+      s += '手表真实地址（1/51 tag9）：' + this.peerMac + '\n';
+    }
+    if (this.udidFrom.length > 0) {
+      s += 'UDID 来源：' + this.udidFrom + '\n';
+    }
     if (this.lastPinDiag.length > 0) {
       s += 'PIN 解密上下文：' + this.lastPinDiag + '\n';
     }
@@ -367,18 +389,6 @@ export class WatchLink {
     }
     if (this.appStatusTrace.length > 0) {
       s += '应用状态播报 42/2：' + this.appStatusTrace + '\n';
-    }
-    if (this.udidPeer.length > 0 || this.udidGuess.length > 0 || this.udidInput.length > 0) {
-      s += 'UDID 来源：当前=' + this.udid +
-        ' buildUid=' + (this.udidGuess.length > 0 ? this.udidGuess : '-') +
-        ' 握手 peerAuthId=' + (this.udidPeer.length > 0 ? this.udidPeer : '-') +
-        (Store.udidFix(this.addr).length > 0 ? '（当前值来自手工指定）' : '') + '\n';
-      if (this.udidInput.length > 0) {
-        s += 'UDID 输入：' + this.udidInput +
-          ' 候选=' + this.udidCands.length +
-          ' 规律=' + (Store.udidRule().length > 0 ? Store.udidRule() : '-') +
-          ' 映射=' + (Store.knownUdid(this.addr).length > 0 ? Store.knownUdid(this.addr) : '-') + '\n';
-      }
     }
     if (this.prodDump.length > 0) {
       s += '产品信息 1/7：' + this.prodDump + '\n';
@@ -491,6 +501,7 @@ export class WatchLink {
 
   private async connectFlow(addr: string, name: string): Promise<boolean> {
     this.connecting = true;
+    L.mark('开始连接 ' + addr + (name.length > 0 ? ' ' + name : ''));
     this.lastError = '';
     this.ready = false;
     this.connected = false;
@@ -513,6 +524,7 @@ export class WatchLink {
     this.asmSid = 0;
     this.asmCid = 0;
     this.serial = '';
+    this.peerMac = '';
     this.model = '';
     this.battery = -1;
     this.spaceMb = -1;
@@ -522,7 +534,7 @@ export class WatchLink {
     this.faces = [];
     this.replFaces = [];
     this.faceNames.clear();
-    // UDID 由产品信息里的 序列号+连接地址 算出（见 handleProductInfo）；
+    // UDID 仍按 1.3 的取法（握手 peerAuthId 优先，其次 sha256(序列号+tag34)）；
     // 切表时先退回该 MAC 上次记下的值，避免安装时拿别的表的 UDID 签 profile。
     // 序列号同理：GT 6 这类固件有时 1/7 不返 tag9，安卓版就是回退用已存的序列号。
     let rememberedUdid = '';
@@ -537,15 +549,11 @@ export class WatchLink {
     if (rememberedSerial.length > 0) {
       this.serial = rememberedSerial;
     }
-    this.udidPeer = '';
-    this.udidGuess = '';
-    this.udidInput = '';
-    this.selfMac = '';
-    this.udidCands = [];
     this.prodDump = '';
-    const fixedUdid = Store.udidFix(addr);
-    const mappedUdid = Store.knownUdid(addr);
-    this.udid = fixedUdid.length > 0 ? fixedUdid : (mappedUdid.length > 0 ? mappedUdid : rememberedUdid);
+    this.udid = rememberedUdid;
+    // 候选来源随表重置：上次记的值只当最低优先级的兜底，连上新表后一律由报文重新裁定
+    this.udidRank = rememberedUdid.length > 0 ? WatchLink.SRC_STORE : 9;
+    this.udidFrom = rememberedUdid.length > 0 ? '本地记录' : '';
     this.rx = new Uint8Array(0);
     this.ready = false;
     this.connected = false;
@@ -1154,6 +1162,7 @@ export class WatchLink {
       clearTimeout(this.chainGuard);
       this.chainGuard = -1;
     }
+    L.mark('断开连接 ' + this.addr);
     this.onState('已断开连接');
   }
 
@@ -1199,7 +1208,7 @@ export class WatchLink {
 
   private writeFrames(sid: number, cid: number, raw: Uint8Array): void {
     const frames = Proto.frames(sid, cid, raw, this.sliceSize);
-    L.i('TX ' + sid + '/' + cid + ' n=' + raw.length + ' frames=' + frames.length + ' tlv=' + L.hex(raw, 96));
+    this.pktLog('TX', sid, cid, raw, 'frames=' + frames.length + ' slice=' + this.sliceSize);
     if (this.transport === 'gatt') {
       this.gattEnqueue(Proto.transportChunks(frames, this.gattWriteSize));
       return;
@@ -1209,15 +1218,36 @@ export class WatchLink {
     }
   }
 
+  /**
+   * 全量报文日志：一行头（方向 / sid / cid / 长度）+ 递归 TLV 树 + 完整 hex。
+   * 关掉「运行日志」页的全量开关后退回旧的 96 字节摘要。
+   */
+  private pktLog(dir: string, sid: number, cid: number, raw: Uint8Array, extra: string): void {
+    const head = dir + ' ' + sid + '/' + cid + ' n=' + raw.length + (extra.length > 0 ? ' ' + extra : '');
+    if (!L.verbose) {
+      L.i(head + ' tlv=' + L.hex(raw, 96));
+      return;
+    }
+    L.pkt(head + '\n' + Tlv.parse(raw).tree(1) + '  hex ' + L.hexAll(raw));
+  }
+
   private sendLinkParams(): void {
     this.send(1, 1, new Tlv().putEmpty(1).putEmpty(2).putEmpty(3).putEmpty(4));
   }
 
   private onData(data: Uint8Array): void {
+    if (L.verbose) {
+      L.pkt('RX-B ' + this.transport.toUpperCase() + ' bytes n=' + data.length + '\n  hex ' + L.hexAll(data));
+    }
     this.rx = U.cat(this.rx, data);
     // 丢弃垃圾字节
+    let junk = 0;
     while (this.rx.length > 0 && this.rx[0] !== Proto.MAGIC) {
       this.rx = this.rx.slice(1);
+      junk++;
+    }
+    if (junk > 0) {
+      L.w('drop ' + junk + ' junk bytes before 0x5A');
     }
     while (this.rx.length >= 7) {
       const need = Proto.needLength(this.rx);
@@ -1246,14 +1276,16 @@ export class WatchLink {
     const seq = sliced ? (frame[4] & 0xff) : 0;
     const bodyLen = len - (p - 3);
     if (bodyLen < 0 || p + bodyLen + 2 > frame.length) {
-      L.w('drop bad frame flag=' + flag + ' len=' + len + ' total=' + frame.length);
+      L.w('drop bad frame flag=' + flag + ' len=' + len + ' total=' + frame.length +
+        ' hex=' + L.hexAll(frame));
       return;
     }
     const body = frame.slice(p, p + bodyLen);
     const crcOff = p + bodyLen;
     const crc = ((frame[crcOff] & 0xff) << 8) | (frame[crcOff + 1] & 0xff);
     if (Proto.crc16(frame.slice(0, crcOff)) !== crc) {
-      L.w('drop crc mismatch flag=' + flag + ' len=' + len);
+      L.w('drop crc mismatch flag=' + flag + ' len=' + len + ' want=' + crc +
+        ' hex=' + L.hexAll(frame));
       return;
     }
     if (flag === 0) {
@@ -1300,22 +1332,28 @@ export class WatchLink {
           }
           const inner = await Crypto.transactionDecrypt(key, ct, iv, this.encryptMethod, this.deviceSupportType);
           if (inner === undefined || inner.length === 0) {
-            L.e('tx decrypt fail ' + sid + '/' + cid + ' ct=' + ct.length + 'B err=' + Crypto.lastAesError);
+            L.log('E', 'tx decrypt fail ' + sid + '/' + cid + ' ct=' + ct.length + 'B err=' + Crypto.lastAesError +
+              '\n  iv ' + L.hexAll(iv) + '\n  ct ' + L.hexAll(ct));
             return;
           }
-          L.i('RX(dec) ' + sid + '/' + cid + ' n=' + inner.length + ' tlv=' + L.hex(inner, 96));
+          this.pktLog('RX(dec)', sid, cid, inner, 'env=' + ct.length + 'B');
           this.handlePacket(new Packet(sid, cid, Tlv.parse(inner), inner, 0, 0));
         });
         return;
       }
     }
-    L.i('RX ' + sid + '/' + cid + ' tlv=' + L.hex(payload, 96));
+    this.pktLog('RX', sid, cid, payload, tlv.tags().join(','));
     this.handlePacket(new Packet(sid, cid, tlv, payload, 0, 0));
   }
 
   private handlePacket(p: Packet): void {
     const sid = p.serviceId;
     const cid = p.commandId;
+    // 任何明文回包里只要出现设备自报的 deviceSn，就当作最高优先级的 UDID 收进候选
+    const devSn = WatchLink.findDevSn(p.payload);
+    if (devSn.length > 0) {
+      this.applyUdid(WatchLink.SRC_DEVSN, sid + '/' + cid + ' deviceSn', devSn);
+    }
     if (sid === 1 && cid === 1) {
       this.handleLinkParams(p.tlv);
       return;
@@ -1530,6 +1568,17 @@ export class WatchLink {
   }
 
   private handleSecurityNegotiation(t: Tlv): void {
+    // 手表在这条应答里就把自己的真实蓝牙地址报了（tag9，ASCII 带冒号 + 结尾 NUL）。
+    // tag5 是它的 HiChain 身份，和 UDID 不是一回事（GT 6 上两者差很远），这里一并记下来。
+    const pm = WatchLink.cleanMac(t.firstString(9));
+    if (pm.length > 0) {
+      this.peerMac = pm;
+      L.i('securityNegotiation peerMac(1/51 tag9)=' + pm + ' tag5=' + t.firstString(5).trim());
+      // tag5 就是 HiChain 的 peerAuthId，握手还没跑就先收进候选，握手失败也不影响
+      this.applyUdid(WatchLink.SRC_HICHAIN, '1/51 tag5', t.firstString(5).trim());
+    } else {
+      L.i('securityNegotiation 无 1/51 tag9，tags=[' + t.tags().join(',') + ']');
+    }
     let type = -1;
     let mask = -1;
     if (t.contains(1)) {
@@ -1563,6 +1612,74 @@ export class WatchLink {
       return;
     }
     this.onAuthRequired('手表要求的鉴权方式暂不支持（type=' + type + '）');
+  }
+
+  /**
+   * 地址归一化：去掉 NUL / 引号 / 空格 / 冒号 / 短横，转大写，
+   * 只有凑满 12 个十六进制字符才认（否则宁可当没有，别拿脏值去算 UDID）。
+   */
+  private static cleanMac(s: string): string {
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charAt(i);
+      if (c === ':' || c === '-' || c === '"' || c === ' ' || c === '\u0000' || c === '\t' ||
+        c === '\r' || c === '\n') {
+        continue;
+      }
+      out += c;
+    }
+    out = out.toUpperCase();
+    if (out.length !== 12) {
+      return '';
+    }
+    for (let i = 0; i < out.length; i++) {
+      const code = out.charCodeAt(i);
+      const digit = code >= 48 && code <= 57;
+      const hex = code >= 65 && code <= 70;
+      if (!digit && !hex) {
+        return '';
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 按候选优先级采纳 UDID：只有来源更可信（rank 更小）才覆盖，
+   * 同级别出现不同值只记日志不来回改，避免握手值和 55 系推送互相打架。
+   */
+  private applyUdid(rank: number, from: string, val: string): void {
+    const u = val.trim().toUpperCase();
+    if (u.length < 32) {
+      return;
+    }
+    if (this.udid.length === 0 || rank < this.udidRank) {
+      if (this.udid.length > 0 && this.udid !== u) {
+        L.i('udid 换来源 ' + this.udidFrom + ' → ' + from + ' 旧=' + this.udid + ' 新=' + u);
+      }
+      this.udid = u;
+      this.udidRank = rank;
+      this.udidFrom = from;
+      L.i('udid 采用[' + from + '] ' + u);
+    } else if (this.udid !== u) {
+      L.i('忽略候选[' + from + '] ' + u + '，已采用[' + this.udidFrom + '] ' + this.udid);
+    }
+  }
+
+  /**
+   * 从明文回包里捞设备自报的 UDID：55 系服务（wechatDevice 等）的 JSON 里
+   * 有 {"productId":8240,"deviceSn":"F758D8CB…F6AE"}，这个 deviceSn 就是安卓
+   * sha256(序列号+配对地址) 的结果，等于设备亲口把原版 UDID 告诉我们。
+   */
+  private static findDevSn(b: Uint8Array): string {
+    if (b.length === 0 || b.length > 8192) {
+      return '';
+    }
+    const s = U.str(b);
+    if (s.indexOf('deviceSn') < 0) {
+      return '';
+    }
+    const m = s.match(/deviceSn"\s*:\s*"([0-9a-fA-F]{64})"/);
+    return m === null ? '' : m[1].toUpperCase();
   }
 
   private tryCompleteWithoutAuth(): void {
@@ -1847,7 +1964,7 @@ export class WatchLink {
       Store.putPin(this.addr, '');
       // 允许同一次连接里再次协商时重新请求 PIN
       this.pinRequested = false;
-      this.onAuthRequired('配对 PIN 解密失败，请把「我的 → 诊断」里的 PIN 诊断串发我；也可先在手表上取消配对后重连');
+      this.onAuthRequired('配对 PIN 解密失败，请把「我的 → 运行日志」里的 PIN 诊断串发我；也可先在手表上取消配对后重连');
       return;
     }
     this.pinCode = pin;
@@ -2000,7 +2117,7 @@ export class WatchLink {
     }
     const savedHex = Store.secret(this.addr);
     const saved = savedHex.length > 0 ? U.unhex(savedHex) : this.secretKey;
-    // 记录实际用于握手的 PIN 字节，HiChain 失败时可在诊断页判断 PIN 是否解错
+    // 记录实际用于握手的 PIN 字节，HiChain 失败时可在运行日志里判断 PIN 是否解错
     if (this.pinCode !== undefined) {
       this.pinTrace = 'pin=' + U.hex(this.pinCode) + ' len=' + this.pinCode.length +
         (this.pinTrace.length > 0 ? ' | ' + this.pinTrace : '');
@@ -2019,26 +2136,34 @@ export class WatchLink {
   }
 
   private async handleHiChain(t: Tlv): Promise<void> {
+    // 先把设备原文完整记一条：JSON 就原样打，没有 tag1 就打完整 TLV 树
+    const json = t.firstString(1);
+    L.pkt('hiChain rx tags=[' + t.tags().join(',') + ']\n' +
+      (json.length > 0 ? '  json ' + json : t.tree(1)));
     const r = HiChain.parse(t);
     if (r === undefined || r.step === 0) {
       const why = r === undefined ? '空回包'
         : (r.reason.length > 0 ? r.reason : 'payload 键=[' + r.keys + ']');
       this.hiTrace = (this.hiTrace.length > 0 ? this.hiTrace + ' ‖ ' : '') + 'rx 未识别：' + why +
         (t.cut ? '；TLV 尾部被截断（分帧没收全）' : '');
-      L.e('hiChain parse fail ' + this.hiTrace + ' raw=' + L.hex(t.serialize(), 512));
+      L.log('E', 'hiChain parse fail ' + this.hiTrace + '\n' + t.tree(1) + '  hex ' + L.hexAll(t.serialize()));
       this.onAuthRequired('HiChain 响应无法识别 → ' + why);
       return;
     }
     this.hiTrace = (this.hiTrace.length > 0 ? this.hiTrace + ' ‖ ' : '') +
       'step' + r.step + '(err=' + r.errorCode + ')';
     L.i('hiChain rx keys=' + r.keys + (r.reason.length > 0 ? ' reason=' + r.reason : ''));
-    // 握手里的 peerAuthId 只留作诊断对照：安卓版从不拿它当 UDID，
-    // 真正用于签 profile 的 UDID 一律按 buildUid(SN + 连接地址) 算（见 handleProductInfo）。
+    // 按 1.3 的取法：手表的 HiChain peerAuthId 就是它的 UDID（64 位十六进制 ASCII 串），
+    // 优先于 sha256(SN+MAC) 的本地推算。
     if (r.step === 1 && r.peerAuthId !== undefined && r.peerAuthId.length > 0) {
       const pid = U.str(r.peerAuthId).trim().toUpperCase();
-      if (pid.length >= 32) {
-        this.udidPeer = pid;
-        L.i('hiChain peerAuthId=' + pid + '（仅对照，不作 UDID）当前=' + this.udid);
+      this.applyUdid(WatchLink.SRC_HICHAIN, 'HiChain peerAuthId', pid);
+      if (this.udid === pid && this.udidFrom === 'HiChain peerAuthId') {
+        const rec0 = new DeviceRecord();
+        rec0.mac = this.addr;
+        rec0.name = this.name.length > 0 ? this.name : 'HUAWEI Watch';
+        rec0.udid = pid;
+        Store.upsertDevice(rec0);
       }
     }
     L.i('hiChain rx step=' + r.step + ' err=' + r.errorCode +
@@ -2774,159 +2899,17 @@ export class WatchLink {
     }
   }
 
-  /**
-   * 反查「这个 UDID 是拿哪个地址算出来的」：命中就存下 地址→UDID 映射和单字节差值规律。
-   * 只在已经读到 1/7（有序列号和候选地址）之后才有意义。
-   */
-  private async resolveUdidAddress(target: string): Promise<UdidCand | undefined> {
-    const want = target.trim().toUpperCase();
-    const snUp = this.serial.trim().toUpperCase();
-    if (want.length === 0 || snUp.length === 0 || this.udidCands.length === 0) {
-      return undefined;
-    }
-    for (const c of this.udidCands) {
-      if (await WatchLink.hashHex(snUp + c.mac) === want) {
-        L.i('udid reverse-hit mac=' + c.mac + ' from=' + c.why);
-        Store.putKnownUdid(this.addr, want);
-        Store.putUdidRule(c.base + '|' + c.idx + '|' + c.diff);
-        return c;
-      }
-    }
-    L.w('udid reverse-miss target=' + want + ' candidates=' + this.udidCands.length);
-    return undefined;
-  }
-
-  /**
-   * 手工指定 UDID 之后马上调一次（设备管理页），当场把映射和规律学到，
-   * 不用等下次重连 —— 否则「先连表、后填 UDID」这条顺序下永远学不到东西。
-   */
-  async learnUdid(udid: string): Promise<string> {
-    const c = await this.resolveUdidAddress(udid);
-    const want = udid.trim().toUpperCase();
-    if (c === undefined) {
-      return this.udidCands.length === 0
-        ? '未学到：还没读到这台表的产品信息（要有序列号和 tag34），连上后再指定一次'
-        : '未学到：手工值不等于任何候选地址（试了 ' + this.udidCands.length + ' 个），先按手工值装';
-    }
-    this.udidGuess = want;
-    this.udid = want;
-    this.udidInput += ' 反查=' + c.mac + '(' + c.why + ')';
-    return '已学到：地址 ' + c.mac + '（' + c.why + '），下次自动按规律算';
-  }
-
-  /** 去分隔符后的蓝牙地址（正好 12 位 hex 才算数，否则返回空串） */
-  private static flatAddr(s: string): string {
-    const m = s.replaceAll('"', '').replaceAll(':', '').replaceAll('-', '').trim().toUpperCase();
-    return /^[0-9A-F]{12}$/.test(m) ? m : '';
-  }
-
-  /** 输入是不是一个蓝牙地址形状（设备管理页据此决定按地址现算还是当成 UDID） */
-  static isMac(s: string): boolean {
-    return WatchLink.flatAddr(s).length === 12;
-  }
-
-  /**
-   * 安卓口径：UDID = sha256( upper(trim(序列号)) + upper(地址去掉分隔符) )。
-   * 手表自己屏上那个蓝牙地址就是这里的「地址」项，所以没有安卓手机也能自己填出来，
-   * 不依赖 1/7 tag34（GT 6 实测 tag34 第 2 字节差 1，拿它算必错）。
-   */
-  static async udidFromMac(serial: string, mac: string): Promise<string> {
-    const sn = serial.trim().toUpperCase();
-    const m = WatchLink.flatAddr(mac);
-    if (sn.length === 0 || m.length !== 12) {
-      return '';
-    }
-    return await WatchLink.hashHex(sn + m);
-  }
-
-  /** sha256(字符串) 大写 hex，安卓版 sha256Hex 的同款 */
-  private static async hashHex(s: string): Promise<string> {
-    const d = await Crypto.sha256(U.utf8(s));
-    return U.hex(d).toUpperCase();
-  }
-
-  /**
-   * buildUid 的候选「地址」项：手表自报 MAC、连接地址、各自的单字节 ±1..±4 邻值，
-   * 以及 1/7 里其它长得像 MAC 的串。华为一块表常常 BLE / 经典蓝牙地址只差一字节，
-   * 安卓版拿到的正是另一个接口的地址，所以要按邻值反查。
-   */
-  private static macCandidates(addr: string, t34: string, t: Tlv): UdidCand[] {
-    const out: UdidCand[] = [];
-    const seen = new Map<string, boolean>();
-    const flat = (s: string): string =>
-      s.replaceAll('"', '').replaceAll(':', '').replaceAll('-', '').trim().toUpperCase();
-    const push = (mac: string, why: string, base: string, idx: number, diff: number): void => {
-      if (mac.length !== 12 || seen.has(mac) || out.length >= 200) {
-        return;
-      }
-      seen.set(mac, true);
-      const c = new UdidCand();
-      c.mac = mac;
-      c.why = why;
-      c.base = base;
-      c.idx = idx;
-      c.diff = diff;
-      out.push(c);
-    };
-    const neighborhood = (src: string, base: string, label: string): void => {
-      const by = src.match(/../g);
-      if (by === null) {
-        return;
-      }
-      push(src, label, base, -1, 0);
-      for (let i = 0; i < by.length; i++) {
-        for (let d = -4; d <= 4; d++) {
-          if (d === 0) {
-            continue;
-          }
-          const v = parseInt(by[i], 16) + d;
-          if (v < 0 || v > 255) {
-            continue;
-          }
-          const t2 = by.slice();
-          t2[i] = v.toString(16).padStart(2, '0').toUpperCase();
-          push(t2.join(''), label + (d > 0 ? '+' : '') + d + '@第' + (i + 1) + '字节', base, i, d);
-        }
-      }
-    };
-    const m34 = flat(t34);
-    const mad = flat(addr);
-    if (m34.length === 12) {
-      neighborhood(m34, 't34', 'tag34');
-    }
-    if (mad.length === 12) {
-      neighborhood(mad, 'addr', '连接地址');
-    }
-    for (const e of t.entries) {
-      const s = U.str(e.value).trim();
-      if (/^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$/.test(s)) {
-        push(flat(s), 'tag' + e.tag, 'tag', -1, 0);
-      }
-    }
-    return out;
-  }
-
   private async handleProductInfo(t: Tlv): Promise<void> {
     let dump = '';
-    const want = Store.udidFix(this.addr).toUpperCase();
-    let hit = '';
     for (const e of t.entries) {
       const txt = U.str(e.value);
       const printable = txt.length > 0 && /^[\x20-\x7e]+$/.test(txt);
       dump += (dump.length > 0 ? ' ' : '') + e.tag + '=' + e.value.length +
         (printable ? ':"' + txt + '"' : ':' + L.hex(e.value, 80));
-      // 手工指定过 UDID 时，顺手看它是不是手表直接报上来的
-      if (want.length > 0 && (U.hex(e.value).toUpperCase() === want || txt.toUpperCase() === want)) {
-        hit = ' tag' + e.tag;
-      }
     }
-    if (hit.length > 0) {
-      L.i('udid found in productInfo' + hit);
-      this.prodDump = '★ 手表在 1/7' + hit + ' 里直接报了手工指定的 UDID';
-    }
-    this.prodDump = (this.prodDump.length > 0 && hit.length > 0 ? this.prodDump + ' ｜ ' : '') +
-      (dump.length > 1400 ? dump.substring(0, 1400) : dump);
-    L.i('productInfo ' + dump);
+    this.prodDump = dump.length > 4000 ? dump.substring(0, 4000) : dump;
+    // 摘要行之外，完整内容进运行日志（树 + 每个标签的原始字节）
+    L.pkt('productInfo tags=[' + t.tags().join(',') + ']\n' + t.tree(1));
     const sn9 = t.firstString(9).trim();
     // 对齐安卓：tag9 有就用 tag9，没有就沿用这台表已存的序列号
     if (sn9.length > 0) {
@@ -2937,73 +2920,35 @@ export class WatchLink {
     if (dn.length > 0) {
       this.name = dn;
     }
-    // 安卓版 UDID = WatchDeviceIdentity.buildUid(序列号, 会话地址) = sha256(SN大写 + 地址大写去冒号)。
-    // 公式已实测逐字节一致，但「地址」这一项三端各不相同（GT 6 / Atum-B19F 实测）：
-    //   安卓侧算出正确 UDID 的是 E0:77:26:CF:B8:22，手表 tag34 自报 E0:78:26:CF:B8:22（差 1），
-    //   鸿蒙这侧连的是 64:DE:E0:6B:BA:0C —— 所以拿连接地址算必然对不上，tag34 也只是相邻。
-    // 做法：把候选地址（tag34、连接地址、各自的单字节 ±1..±4 邻值、其它标签里的 MAC 形状串）
-    //   全算一遍，谁等于「手工指定 / 已知映射」里的 UDID 就用谁，并把这条映射记下来。
-    const norm = (s: string): string =>
-      s.replaceAll('"', '').replaceAll(':', '').replaceAll('-', '').trim().toUpperCase();
-    const snUp = this.serial.trim().toUpperCase();
-    const t34 = t.firstString(34).trim();
-    this.selfMac = t34;
-    this.udidInput = 'sn="' + this.serial + '" addr="' + this.addr + '" tag34="' + t34 + '"';
-    if (snUp.length === 0) {
-      L.w('buildUid skipped: 无序列号');
-    } else {
-      this.udidCands = WatchLink.macCandidates(this.addr, t34, t);
-      const fixed = Store.udidFix(this.addr).toUpperCase();
-      const known = Store.knownUdid(this.addr).toUpperCase();
-      const rule = Store.udidRule();
-      let win: UdidCand | undefined = undefined;
-      // 手工指定过 / 已有映射：反查它是哪个地址算出来的，并把映射与差值规律存下来
-      const target = fixed.length > 0 ? fixed : known;
-      if (target.length > 0) {
-        win = await this.resolveUdidAddress(target);
+    // UDID 候选列表（按可信度排序，applyUdid 只采纳更可信的）：
+    //   设备自报 deviceSn（在 handlePacket 里收） > sha256(SN+1/51 tag9) > HiChain peerAuthId
+    //   > sha256(SN+1/7 tag34) > sha256(SN+连接地址) > 本地记录
+    // GT 6 实测：tag9 才是安卓 buildUid 用的配对地址，tag34 自报的地址第 2 字节偏 1，
+    // 用 tag34 / 连接地址算出来的 UDID 签 Profile 会装完回滚。
+    if (this.serial.length > 0) {
+      const sn = this.serial.trim().toUpperCase();
+      const selfMac = WatchLink.cleanMac(t.firstString(34));
+      const connMac = WatchLink.cleanMac(this.addr);
+      const cands: MacCand[] = [];
+      if (this.peerMac.length === 12) {
+        cands.push(new MacCand(WatchLink.SRC_151, 'sha256(SN+1/51 tag9)', this.peerMac));
       }
-      let fallback: UdidCand | undefined = undefined;
-      for (const c of this.udidCands) {
-        if (fallback === undefined && c.mac === norm(t34)) {
-          fallback = c;
-        }
+      if (selfMac.length === 12) {
+        cands.push(new MacCand(WatchLink.SRC_TAG34, 'sha256(SN+1/7 tag34)', selfMac));
       }
-      // 没有映射时，套上次学到的规律（例如 tag34 第 2 字节 -1）
-      if (win === undefined && known.length === 0 && fixed.length === 0 && rule.length > 0) {
-        const p = rule.split('|');
-        const src = p[0] === 'addr' ? norm(this.addr) : norm(t34);
-        const idx = parseInt(p[1], 10);
-        if (src.length === 12 && idx >= 0 && idx < 6) {
-          const found = src.match(/../g);
-          const by: string[] = found !== null ? found : [];
-          const v = by.length > idx ? parseInt(by[idx], 16) + parseInt(p[2], 10) : -1;
-          if (v >= 0 && v <= 255) {
-            by[idx] = v.toString(16).padStart(2, '0').toUpperCase();
-            const c = new UdidCand();
-            c.mac = by.join('');
-            c.why = '规律 ' + rule;
-            c.base = p[0];
-            c.idx = idx;
-            c.diff = parseInt(p[2], 10);
-            win = c;
-            L.i('套用已学规律 ' + rule + ' → ' + c.mac);
-          }
-        }
+      if (connMac.length === 12) {
+        cands.push(new MacCand(WatchLink.SRC_ADDR, 'sha256(SN+conn addr)', connMac));
       }
-      const use = win !== undefined ? win : fallback;
-      if (use !== undefined) {
-        this.udidGuess = await WatchLink.hashHex(snUp + use.mac);
-        this.udidInput += ' 用=' + use.mac + '(' + use.why + ')';
-        // 已存映射这次没命中（多半是序列号换了），宁可继续用映射值，别拿推算值盖掉
-        if (fixed.length === 0 && !(known.length > 0 && win === undefined)) {
-          this.udid = this.udidGuess;
-        }
-        L.i('udid sn=' + snUp + ' mac=' + use.mac + '(' + use.why + ') buildUid=' + this.udidGuess +
-          ' 当前=' + this.udid + ' 握手=' + this.udidPeer +
-          (fixed.length > 0 ? ' 手工=' + fixed : ''));
-      } else {
-        this.udidInput += ' 无候选地址';
-        L.w('buildUid skipped: 候选地址为空 sn=' + snUp);
+      for (const c of cands) {
+        const digest = await Crypto.sha256(U.utf8(sn + c.mac));
+        L.i('udid 候选[' + c.from + '] mac=' + c.mac + ' → ' + U.hex(digest).toUpperCase());
+        this.applyUdid(c.rank, c.from, U.hex(digest).toUpperCase());
+      }
+      L.i('udid sn=' + sn + ' 采用[' + (this.udidFrom.length > 0 ? this.udidFrom : '无') + '] ' + this.udid +
+        ' peerMac=' + (this.peerMac.length > 0 ? this.peerMac : '(none)') +
+        ' selfMac=' + (selfMac.length > 0 ? selfMac : '(none)') + ' addr=' + this.addr);
+      if (this.udid.length === 0) {
+        L.w('udid 没有任何可用来源：1/51 tag9、1/7 tag34、连接地址都拿不到');
       }
     }
     const rec = new DeviceRecord();
@@ -3176,7 +3121,7 @@ export class WatchLink {
     const label = st === 102 ? '102 安装完成'
       : (st === 105 ? '105 删除完成' : (st === 104 ? '104 处理中' : 'st' + st));
     const dump = L.hex(t.serialize(), 40);
-    L.i('42/2 app status ' + label + ' tlv=' + dump);
+    L.pkt('42/2 app status ' + label + '\n' + t.tree(1));
     const line = (st < 0 ? '空' : label) + '{' + dump + '}';
     this.appStatusTrace = (this.appStatusTrace.length > 0 ? this.appStatusTrace + ' ‖ ' : '') + line;
     if (this.appStatusTrace.length > 420) {

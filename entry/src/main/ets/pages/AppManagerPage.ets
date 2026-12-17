@@ -2,7 +2,8 @@ import { picker } from '@kit.CoreFileKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { WatchItem } from '../common/Models';
-import { Theme } from '../common/Theme';
+import { HdsNavDestination, HdsNavigationMenuContentOptions } from '@kit.UIDesignKit';
+import { Theme, MenuText } from '../common/Theme';
 import { WatchLink } from '../service/WatchLink';
 import { Installer } from '../service/Installer';
 import { WatchfaceReplace } from '../service/WatchfaceReplace';
@@ -11,7 +12,9 @@ import { ChoiceDialog, ChoiceOption, ProgressOverlay, TipDialog } from '../view/
 @Component
 export struct AppManagerPage {
   @Consume('navStack') stack: NavPathStack;
+  private sc: Scroller = new Scroller();
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   addr: string = '';
   type: number = 1;
   @State items: WatchItem[] = [];
@@ -384,31 +387,23 @@ export struct AppManagerPage {
     }
   }
 
+  /** 标题栏右上角菜单，替代原来自绘的两个文字按钮（HDS 标题栏走 titleBar.content.menu） */
+  private navMenus(): HdsNavigationMenuContentOptions {
+    return Theme.hdsTextMenu([
+      new MenuText('安装', () => this.chooseInstall()),
+      new MenuText('刷新', () => this.refresh())
+    ]);
+  }
+
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Stack() {
         Column() {
-          Row() {
-            Text('‹').width(40).height(40).textAlign(TextAlign.Center)
-              .fontSize(26).fontColor(Theme.tx())
-              .backgroundColor(Theme.card()).borderRadius(20)
-              .onClick(() => this.stack.pop())
-            Text(this.type === 2 ? '表盘管理' : '应用管理')
-              .fontSize(24).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-              .layoutWeight(1).margin({ left: 14 })
-            Text('安装').fontSize(14).fontWeight(FontWeight.Bold).fontColor(Theme.blue())
-              .height(40).padding({ left: 16, right: 16 }).borderRadius(12)
-              .backgroundColor(Theme.seg()).margin({ right: 8 }).textAlign(TextAlign.Center)
-              .onClick(() => this.chooseInstall())
-            Text('刷新').fontSize(14).fontWeight(FontWeight.Bold).fontColor(Theme.blue())
-              .height(40).padding({ left: 16, right: 16 }).borderRadius(12)
-              .backgroundColor(Theme.seg()).textAlign(TextAlign.Center)
-              .onClick(() => this.refresh())
-          }.width('100%')
+          Text(this.tip).fontSize(13).fontColor(Theme.tx2()).width('100%')
+          Text('点击条目可卸载，右上角菜单可刷新或安装。')
+            .fontSize(12).fontColor(Theme.tx2()).width('100%').margin({ top: 4 })
 
-          Text(this.tip).fontSize(13).fontColor(Theme.tx2()).width('100%').margin({ top: 10 })
-
-          List({ space: 8 }) {
+          List({ space: 8, scroller: this.sc }) {
             ForEach(this.items, (it: WatchItem) => {
               ListItem() {
                 Row() {
@@ -429,7 +424,8 @@ export struct AppManagerPage {
           }
           .layoutWeight(1).margin({ top: 12 }).scrollBar(BarState.Off)
         }
-        .width('100%').height('100%').padding(20).backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+        .width('100%').height('100%').padding({ left: 20, right: 20, top: 20 + Theme.BAR_H(), bottom: 20 })
+        .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
         ProgressOverlay({
@@ -441,7 +437,11 @@ export struct AppManagerPage {
         })
       }.width('100%').height('100%')
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar(this.type === 2 ? '表盘管理' : '应用管理', this.navMenus()))
+    .bindToScrollable([this.sc])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

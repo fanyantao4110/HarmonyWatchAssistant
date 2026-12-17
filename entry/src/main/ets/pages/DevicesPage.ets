@@ -1,3 +1,4 @@
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { Store } from '../service/Store';
 import { DeviceRecord } from '../common/Models';
@@ -5,28 +6,22 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { Agc } from '../service/Agc';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { InputDialog } from '../view/Dialogs';
-import { WatchLink } from '../service/WatchLink';
 
 import { Dir } from '../common/Dir';
+import { ChoiceDialog, ChoiceOption } from '../view/Dialogs';
 @Component
 export struct DevicesPage {
   @Consume('navStack') stack: NavPathStack;
+  private sc: Scroller = new Scroller();
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State list: DeviceRecord[] = [];
   @State tip: string = '';
   @State busy: boolean = false;
-  private udidDlg: CustomDialogController | undefined = undefined;
+  private dlg: CustomDialogController | undefined = undefined;
 
   aboutToAppear(): void {
     this.reload();
-  }
-
-  aboutToDisappear(): void {
-    if (this.udidDlg !== undefined) {
-      this.udidDlg.close();
-      this.udidDlg = undefined;
-    }
   }
 
   private reload(): void {
@@ -69,155 +64,54 @@ export struct DevicesPage {
     this.reload();
   }
 
+  /** 设备操作弹窗：统一用应用自己的 ChoiceDialog（卡片 + 副标题），不再用系统 ActionSheet */
   private actions(d: DeviceRecord): void {
-    this.getUIContext().showActionSheet({
-      title: d.name,
-      message: 'UDID ' + shortUdid(d.udid) +
-        (Store.udidFix(d.mac).length > 0 ? '（已手工固定）' : ''),
-      sheets: [
-        {
-          title: '同步到 AGC 并申请 Profile',
-          action: () => { this.provision(d); }
-        },
-        {
-          title: '手工指定 UDID / 手表蓝牙地址（推算不准时覆盖）',
-          action: () => { this.askUdid(d); }
-        },
-        {
-          title: '复制 UDID',
-          action: () => {
+    const opts: ChoiceOption[] = [
+      new ChoiceOption('同步到 AGC 并申请 Profile',
+        d.udid.length === 0 ? '这台设备还没有 UDID，需先连接一次' : '写入调试设备列表并签一份 p7b',
+        d.udid.length === 0),
+      new ChoiceOption('复制 UDID', d.udid.length === 0 ? '暂无可复制的 UDID' : '复制到系统剪贴板', false,
+        d.udid.length === 0),
+      new ChoiceOption('删除记录', '只删本机登记，不影响手表与 AGC', true)
+    ];
+    this.dlg = new CustomDialogController({
+      builder: ChoiceDialog({
+        title: d.name.length === 0 ? 'HUAWEI Watch' : d.name,
+        message: 'UDID ' + (d.udid.length === 0 ? '-' : d.udid) +
+          '\n' + d.mac + '  ·  ' + (d.inAgc ? 'AGC 已登记' : '未同步'),
+        options: opts,
+        onPick: (i: number) => {
+          if (i === 0) {
+            this.provision(d);
+          } else if (i === 1) {
             const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, d.udid);
             pasteboard.getSystemPasteboard().setDataSync(data);
             this.tip = 'UDID 已复制';
-          }
-        },
-        {
-          title: '删除记录',
-          action: () => {
+          } else {
             Store.removeDevice(d.mac);
             this.reload();
           }
-        },
-        { title: '取消', action: () => {} }
-      ]
-    });
-  }
-
-  /**
-   * UDID 自动来源只有 sha256(序列号+地址)，而「地址」这一项鸿蒙读不到安卓那侧的值，
-   * 错进 Profile 就是「图标冒一下又没了」。这里允许手工覆盖两种填法：
-   * 直接填 64 位 UDID，或者填手表屏上的蓝牙地址由本 App 现算（后者不需要安卓手机）。
-   */
-  private askUdid(d: DeviceRecord): void {
-    if (this.udidDlg !== undefined) {
-      this.udidDlg.close();
-    }
-    this.udidDlg = new CustomDialogController({
-      builder: InputDialog({
-        title: '手工指定 UDID',
-        desc: '不知道 UDID 就填手表自己的蓝牙地址：手表「设置 → 系统 → 关于本机」里的 MAC，' +
-          '例如 E0:77:26:CF:B8:22，本 App 按安卓公式 sha256(序列号+地址) 现算成 UDID。' +
-          '也可以直接填 64 位 UDID。留空保存 = 恢复自动获取。',
-        placeholder: '蓝牙地址（12 位）或 64 位 UDID',
-        value: Store.udidFix(d.mac),
-        onSave: (t: string) => { this.saveUdid(d, t); }
+        }
       }),
       autoCancel: true,
       customStyle: true,
-      alignment: DialogAlignment.Center
+      alignment: DialogAlignment.Center,
+      width: '86%'
     });
-    this.udidDlg.open();
-  }
-
-  /** 这台表已知的序列号：先看记录（1/7 会写回），再看当前会话 */
-  private serialOf(d: DeviceRecord): string {
-    if (d.serial.length > 0) {
-      return d.serial.trim().toUpperCase();
-    }
-    const online = Store.norm(WatchLink.I.addr) === Store.norm(d.mac);
-    return online && WatchLink.I.serial.length > 0 ? WatchLink.I.serial.trim().toUpperCase() : '';
-  }
-
-  /** 填的是蓝牙地址 → 现算 UDID，再走同一条手工指定流程（顺带学地址规律） */
-  private saveMac(d: DeviceRecord, mac: string): void {
-    const sn = this.serialOf(d);
-    if (sn.length === 0) {
-      this.tip = '这台设备还没有序列号（连上手表时 1/7 产品信息会带回来），先连一次再填地址。';
-      return;
-    }
-    const flat = WatchLink.isMac(mac) ? mac : '';
-    if (flat.length === 0) {
-      this.tip = '这个地址不像蓝牙地址：' + mac;
-      return;
-    }
-    WatchLink.udidFromMac(sn, flat).then((u: string) => {
-      if (u.length === 0) {
-        this.tip = '算不出 UDID：序列号或地址格式不对。';
-        return;
-      }
-      this.tip = '按 ' + sn + ' + ' + flat + ' 算出 UDID，正在保存…';
-      this.saveUdid(d, u);
-    });
-  }
-
-  private saveUdid(d: DeviceRecord, text: string): void {
-    const v = text.trim().toUpperCase();
-    // 去掉分隔符正好 12 位 hex → 这是蓝牙地址，现算成 UDID 再走同一条保存路径
-    if (WatchLink.isMac(v)) {
-      this.saveMac(d, v);
-      return;
-    }
-    if (v.length > 0 && !/^[0-9A-F]{16,128}$/.test(v)) {
-      this.tip = '要么填蓝牙地址（12 位十六进制，如 E0:77:26:CF:B8:22），要么填 64 位 UDID，' +
-        '当前输入长度 ' + v.length + '。';
-      return;
-    }
-    Store.putUdidFix(d.mac, v);
-    const rec = new DeviceRecord();
-    rec.mac = d.mac;
-    rec.name = d.name;
-    rec.inAgc = d.inAgc;
-    if (v.length > 0) {
-      rec.udid = v;
-      Store.upsertDevice(rec);
-    }
-    // 取消手工指定时交还给这台表自己推算的值，别把会话里的 UDID 清成空
-    const online = Store.norm(WatchLink.I.addr) === Store.norm(d.mac);
-    if (online) {
-      WatchLink.I.udid = v.length > 0 ? v : d.udid;
-    }
-    if (v.length === 0) {
-      this.tip = '已恢复自动 UDID，重连这台表生效。';
-    } else if (!online) {
-      this.tip = '已固定 UDID：' + shortUdid(v) + '。这台不是当前连接的表，连上后再存一次才能学到地址规律。';
-    } else {
-      this.tip = '已固定 UDID：' + shortUdid(v) + '，正在反查它是哪个地址算出来的…';
-      WatchLink.I.learnUdid(v).then((r: string) => {
-        this.tip = '已固定 UDID：' + shortUdid(v) + '。' + r;
-        this.reload();
-      });
-    }
-    this.reload();
+    this.dlg.open();
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Column() {
-        Row() {
-          Text('‹').width(40).height(40).textAlign(TextAlign.Center)
-            .fontSize(26).fontColor(Theme.tx()).backgroundColor(Theme.card()).borderRadius(20)
-            .onClick(() => this.stack.pop())
-          Text('设备管理').fontSize(24).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            .layoutWeight(1).margin({ left: 14 })
-        }.width('100%')
         Row() {
           Text(this.tip).fontSize(13).fontColor(Theme.tx2()).layoutWeight(1)
           if (this.busy) {
             LoadingProgress().width(20).height(20).color(Theme.blue())
           }
-        }.width('100%').margin({ top: 10 })
+        }.width('100%')
 
-        List({ space: 8 }) {
+        List({ space: 8, scroller: this.sc }) {
           ForEach(this.list, (d: DeviceRecord) => {
             ListItem() {
               Row() {
@@ -225,9 +119,7 @@ export struct DevicesPage {
                 Column() {
                   Text(d.name.length === 0 ? 'HUAWEI Watch' : d.name)
                     .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-                  Text(shortUdid(d.udid) + (d.mac.length > 0 ? '  ·  ' + d.mac : '') +
-                    (d.serial.length > 0 ? '  ·  SN ' + d.serial : '') +
-                    (Store.udidFix(d.mac).length > 0 ? '  ·  UDID 已固定' : ''))
+                  Text(shortUdid(d.udid) + (d.mac.length > 0 ? '  ·  ' + d.mac : ''))
                     .fontSize(12).fontColor(Theme.tx2()).margin({ top: 3 })
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start).margin({ left: 12 })
                 Text(d.inAgc ? 'AGC 已登记' : '未同步').fontSize(11).fontColor(Theme.tx2())
@@ -239,10 +131,15 @@ export struct DevicesPage {
           }, (d: DeviceRecord) => d.mac)
         }.layoutWeight(1).margin({ top: 12 }).scrollBar(BarState.Off)
       }
-      .width('100%').height('100%').padding(20).backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+      .width('100%').height('100%').padding({ left: 20, right: 20, top: 20 + Theme.BAR_H(), bottom: 20 })
+      .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('设备管理'))
+    .bindToScrollable([this.sc])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

@@ -8,10 +8,13 @@ import { ChoiceDialog, ChoiceOption, InputDialog } from '../../view/Dialogs';
 export struct MeTab {
   @Consume('navStack') stack: NavPathStack;
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State count: string = '';
   @State agcState: string = '未登录';
   @State devCount: string = '';
   private dlg: CustomDialogController | undefined = undefined;
+  /** 滚动控制器由 Index 传入并 bindToScrollable，标题栏的模糊效果才跟着滚动联动 */
+  sc: Scroller = new Scroller();
 
   aboutToAppear(): void {
     this.refresh();
@@ -25,13 +28,9 @@ export struct MeTab {
   }
 
   build() {
-    Scroll() {
+    Scroll(this.sc) {
       Column() {
-        Text('我的').fontSize(34).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-          .width('100%').padding({ left: 8 })
-        Text('通用设置').fontSize(16).fontColor(Theme.tx2())
-          .width('100%').padding({ left: 8 }).margin({ top: 4, bottom: 16 })
-
+        // 顶部「我的 / 通用设置」交给系统标题栏（Index 里的 HdsNavigation.titleBar）
         Column() {
           Text('服务').fontSize(16).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
             .width('100%').padding({ left: 16, top: 16, bottom: 8 })
@@ -51,7 +50,7 @@ export struct MeTab {
           Divider().color(Theme.line()).margin({ left: 16 })
           this.infoRow('设备管理', this.devCount, true)
           Divider().color(Theme.line()).margin({ left: 16 })
-          this.infoRow('诊断信息', '查看', true)
+          this.infoRow('运行日志', '导出', true)
           Divider().color(Theme.line()).margin({ left: 16 })
           this.infoRow('安装环境检测', '查看', true)
         }
@@ -60,7 +59,7 @@ export struct MeTab {
 
         Column().height(110)
       }
-      .width('100%').padding({ left: 16, right: 16, top: 24 })
+      .width('100%').padding({ left: 16, right: 16, top: 24 + Theme.BAR_H() })
     }
     .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
     .width('100%').height('100%').backgroundColor(this.dark ? '#000000' : '#F2F2F7')
@@ -84,8 +83,8 @@ export struct MeTab {
         this.agcMenu();
       } else if (title === '设备管理') {
         this.stack.pushPathByName('devices', '');
-      } else if (title === '诊断信息') {
-        this.stack.pushPathByName('diag', '');
+      } else if (title === '运行日志') {
+        this.stack.pushPathByName('logs', '');
       } else if (title === '安装环境检测') {
         this.stack.pushPathByName('installCheck', '');
       }

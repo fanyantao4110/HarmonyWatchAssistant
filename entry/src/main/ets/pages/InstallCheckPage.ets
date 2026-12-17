@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { Crypto } from '../service/Crypto';
 import { P7b } from '../service/P7b';
 import { U } from '../common/Util';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { WatchLink } from '../service/WatchLink';
 import { Store } from '../service/Store';
@@ -22,7 +23,9 @@ class CheckRow {
 @Component
 export struct InstallCheckPage {
   @Consume('navStack') stack: NavPathStack;
+  private sc: Scroller = new Scroller();
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State rows: CheckRow[] = [];
 
   aboutToAppear(): void {
@@ -88,18 +91,11 @@ export struct InstallCheckPage {
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Column() {
-        Row() {
-          Text('‹').width(40).height(40).textAlign(TextAlign.Center)
-            .fontSize(26).fontColor(Theme.tx()).backgroundColor(Theme.card()).borderRadius(20)
-            .onClick(() => this.stack.pop())
-          Text('安装环境检测').fontSize(24).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            .layoutWeight(1).margin({ left: 14 })
-        }.width('100%')
         Text('逐项检查连接、UDID、凭据与签名材料，任一失败都会导致安装失败。')
-          .fontSize(13).fontColor(Theme.tx2()).width('100%').margin({ top: 8 })
-        List({ space: 8 }) {
+          .fontSize(13).fontColor(Theme.tx2()).width('100%')
+        List({ space: 8, scroller: this.sc }) {
           ForEach(this.rows, (r: CheckRow) => {
             ListItem() {
               Row() {
@@ -117,10 +113,15 @@ export struct InstallCheckPage {
           .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Theme.blue())
           .backgroundColor(Theme.seg()).borderRadius(14).margin({ top: 12 })
           .onClick(() => this.run())
-      }.width('100%').height('100%').padding(20).backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+      }.width('100%').height('100%').padding({ left: 20, right: 20, top: 20 + Theme.BAR_H(), bottom: 20 })
+      .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('安装环境检测'))
+    .bindToScrollable([this.sc])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

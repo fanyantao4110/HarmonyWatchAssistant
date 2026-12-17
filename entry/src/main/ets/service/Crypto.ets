@@ -12,7 +12,7 @@ import { P7b } from './P7b';
  * 与 Android 版 HuaweiCryptoSupport 对应。
  */
 export class Crypto {
-  /** 最近一次 AES-CBC 解密的失败原因，用于诊断页定位 cryptoFramework 兼容性问题 */
+  /** 最近一次 AES-CBC 解密的失败原因，用于在运行日志里定位 cryptoFramework 兼容性问题 */
   static lastAesError: string = '';
 
   static async sha256(data: Uint8Array): Promise<Uint8Array> {

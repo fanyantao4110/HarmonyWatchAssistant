@@ -8,12 +8,15 @@ import { Store } from '../../service/Store';
 export struct StoreTab {
   @Consume('navStack') stack: NavPathStack;
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State apps: AppItem[] = [];
   @State loading: boolean = true;
   @State err: string = '';
   @State seg: number = 0;
   @State keyword: string = '';
   @State tick: number = 0;
+  /** 滚动控制器由 Index 传入并 bindToScrollable，标题栏的模糊效果才跟着滚动联动 */
+  sc: Scroller = new Scroller();
 
   aboutToAppear(): void {
     this.load();
@@ -100,71 +103,82 @@ export struct StoreTab {
     })
   }
 
+  @Builder
+  filterBar() {
+    Column() {
+      Row() {
+        Text('可下载应用').layoutWeight(1).height(36).textAlign(TextAlign.Center)
+          .fontSize(15).fontColor(this.seg === 0 ? Theme.tx() : Theme.tx2())
+          .fontWeight(this.seg === 0 ? FontWeight.Bold : FontWeight.Normal)
+          .backgroundColor(this.seg === 0 ? Theme.card() : Color.Transparent)
+          .borderRadius(10)
+          .onClick(() => { this.seg = 0; })
+        Text('悬赏应用').layoutWeight(1).height(36).textAlign(TextAlign.Center)
+          .fontSize(15).fontColor(this.seg === 1 ? Theme.tx() : Theme.tx2())
+          .fontWeight(this.seg === 1 ? FontWeight.Bold : FontWeight.Normal)
+          .backgroundColor(this.seg === 1 ? Theme.card() : Color.Transparent)
+          .borderRadius(10)
+          .onClick(() => { this.seg = 1; })
+      }
+      .width('100%').height(44).padding(4)
+      .backgroundColor(Theme.seg()).borderRadius(12)
+      .margin({ top: 6 })
+
+      Row({ space: 10 }) {
+        Image($r('app.media.ic_search')).width(20).height(20)
+        TextInput({ text: this.keyword, placeholder: '搜索游戏和应用' })
+          .layoutWeight(1).height(48).padding(0)
+          .backgroundColor(Color.Transparent).fontSize(17).fontColor(Theme.tx())
+          .placeholderColor(Theme.tx2())
+          .onChange((v: string) => { this.keyword = v; })
+      }
+      .width('100%').height(48).padding({ left: 16, right: 16 })
+      .backgroundColor(Theme.card()).borderRadius(12)
+      .margin({ top: 8, bottom: 4 })
+    }
+    .width('100%').padding({ left: 24, right: 24 })
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
-        Row() {
-          Column() {
-            Text('应用').fontSize(34).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            Text('为你的智能手表精选').fontSize(17).fontColor(Theme.tx2()).margin({ top: 4 })
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        }
-        .width('100%').padding({ left: 24, right: 24, top: 24, bottom: 16 })
+        // 顶部标题交给系统标题栏（Index 里的 HdsNavigation.titleBar），这里不再自绘。
+        // 「可下载应用 / 悬赏应用」分段器和搜索框不再是固定头部，改成列表的第一项，
+        // 跟着列表一起滚（和系统应用商店一致）。
+        List({ space: 8, scroller: this.sc }) {
+          ListItem() {
+            this.filterBar()
+          }
 
-        Row() {
-          Text('可下载应用').layoutWeight(1).height(36).textAlign(TextAlign.Center)
-            .fontSize(15).fontColor(this.seg === 0 ? Theme.tx() : Theme.tx2())
-            .fontWeight(this.seg === 0 ? FontWeight.Bold : FontWeight.Normal)
-            .backgroundColor(this.seg === 0 ? Theme.card() : Color.Transparent)
-            .borderRadius(10)
-            .onClick(() => { this.seg = 0; })
-          Text('悬赏应用').layoutWeight(1).height(36).textAlign(TextAlign.Center)
-            .fontSize(15).fontColor(this.seg === 1 ? Theme.tx() : Theme.tx2())
-            .fontWeight(this.seg === 1 ? FontWeight.Bold : FontWeight.Normal)
-            .backgroundColor(this.seg === 1 ? Theme.card() : Color.Transparent)
-            .borderRadius(10)
-            .onClick(() => { this.seg = 1; })
-        }
-        .width('100%').height(44).padding(4)
-        .backgroundColor(Theme.seg()).borderRadius(12)
-        .margin({ left: 24, right: 24 })
-        .width('calc(100% - 48vp)')
-
-        Row({ space: 10 }) {
-          Image($r('app.media.ic_search')).width(20).height(20)
-          TextInput({ text: this.keyword, placeholder: '搜索游戏和应用' })
-            .layoutWeight(1).height(48).padding(0)
-            .backgroundColor(Color.Transparent).fontSize(17).fontColor(Theme.tx())
-            .placeholderColor(Theme.tx2())
-            .onChange((v: string) => { this.keyword = v; })
-        }
-        .width('100%').height(48).padding({ left: 16, right: 16 })
-        .backgroundColor(Theme.card()).borderRadius(12)
-        .margin({ left: 24, right: 24, top: 0, bottom: 8 })
-        .width('calc(100% - 48vp)')
-
-        if (this.err.length > 0) {
-          Column() {
-            Text(this.err).fontSize(15).fontColor(Theme.tx2()).textAlign(TextAlign.Center)
-            Text('重试').height(40).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
-              .padding({ left: 22, right: 22 }).borderRadius(20).backgroundColor(Theme.blue())
-              .margin({ top: 12 }).onClick(() => { this.load(); })
-          }.layoutWeight(1).justifyContent(FlexAlign.Center)
-        } else {
-          List({ space: 8 }) {
+          if (this.err.length > 0) {
+            ListItem() {
+              Column() {
+                Text(this.err).fontSize(15).fontColor(Theme.tx2()).textAlign(TextAlign.Center)
+                Text('重试').height(40).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
+                  .padding({ left: 22, right: 22 }).borderRadius(20).backgroundColor(Theme.blue())
+                  .margin({ top: 12 }).onClick(() => { this.load(); })
+              }
+              .width('100%').padding({ top: 40, bottom: 20 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else {
             ForEach(this.filtered(), (a: AppItem) => {
               ListItem() {
                 this.appCard(a)
               }.padding({ left: 8, right: 8 })
             }, (a: AppItem) => String(a.id))
-            ListItem() {
-              Column().height(96)
-            }
           }
-          .layoutWeight(1)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
+
+          ListItem() {
+            Column().height(96)
+          }
         }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        // 标题栏是 STACK 半透明压在内容上：这里不能再整块 padding 下移（否则内容永远钻不到
+        // 标题栏底下，看不出通透），改用列表起始偏移，首屏照样避开标题栏，滚动时内容从底下穿过。
+        .contentStartOffset(Theme.BAR_H())
       }
       .width('100%').height('100%').backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])

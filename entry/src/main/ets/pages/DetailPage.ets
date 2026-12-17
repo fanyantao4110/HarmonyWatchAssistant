@@ -2,6 +2,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { AppItem, Pkg } from '../common/Models';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { C } from '../common/Const';
 import { Repo } from '../service/Repo';
@@ -12,7 +13,9 @@ import { WatchLink } from '../service/WatchLink';
 @Component
 export struct DetailPage {
   @Consume('navStack') stack: NavPathStack;
+  private sc: Scroller = new Scroller();
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   appId: number = 0;
   @State app: AppItem | undefined = undefined;
   @State showProgress: boolean = false;
@@ -62,21 +65,12 @@ export struct DetailPage {
     }
   }
 
-  /** 悬赏应用：提交已签名 hap（与网页版 #dialog 文案一致） */
+  /** 悬赏应用：提交已签名 hap（与网页版 #dialog 文案一致），用新版卡片弹窗 */
   private bounty(a: AppItem): void {
     const nm = a.name.length === 0 ? '应用' : a.name;
-    AlertDialog.show({
-      title: '提交已签名 hap',
-      message: '应用：' + nm + '\n\n把【已签名的 hap】和【收款码】发到下面的邮箱，邮件里写明应用名和你的手表型号。\n\n核对通过后发放 ' + C.REWARD + '。\n\n邮箱：' + C.MAIL,
-      primaryButton: {
-        value: '打开邮件',
-        action: () => { this.mailBounty(nm); }
-      },
-      secondaryButton: {
-        value: '复制邮箱',
-        action: () => { this.copy(C.MAIL); }
-      }
-    });
+    this.tipBox('提交已签名 hap',
+      '应用：' + nm + '\n\n把【已签名的 hap】和【收款码】发到下面的邮箱，邮件里写明应用名和你的手表型号。\n\n核对通过后发放 ' + C.REWARD + '。\n\n邮箱：' + C.MAIL,
+      '打开邮件', () => { this.mailBounty(nm); }, '复制邮箱', () => { this.copy(C.MAIL); });
   }
 
   private mailBounty(nm: string): void {
@@ -90,11 +84,7 @@ export struct DetailPage {
       uri: uri
     }).catch(() => {
       this.copy(C.MAIL);
-      AlertDialog.show({
-        title: '没有找到邮件应用',
-        message: '邮箱已复制，请手动发送到 ' + C.MAIL,
-        primaryButton: { value: '知道了', action: () => {} }
-      });
+      this.tipBox('没有找到邮件应用', '邮箱已复制，请手动发送到 ' + C.MAIL);
     });
   }
 
@@ -151,15 +141,23 @@ export struct DetailPage {
     this.dlg.open();
   }
 
-  private tipBox(title: string, message: string, ok?: string, then?: () => void): void {
+  /** 新版提示弹窗（TipDialog 卡片样式），cancel 非空时多一个次级按钮 */
+  private tipBox(title: string, message: string, ok?: string, then?: () => void,
+    cancel?: string, cancelThen?: () => void): void {
     this.dlg = new CustomDialogController({
       builder: TipDialog({
         title: title,
         message: message,
         okText: ok === undefined ? '知道了' : ok,
+        cancelText: cancel === undefined ? '' : cancel,
         onOk: () => {
           if (then !== undefined) {
             then();
+          }
+        },
+        onCancel: () => {
+          if (cancelThen !== undefined) {
+            cancelThen();
           }
         }
       }),
@@ -180,23 +178,14 @@ export struct DetailPage {
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Stack() {
         Column() {
-          Row() {
-            Row() {
-              Image($r('app.media.ic_back')).width(20).height(20)
-              Text('返回').fontSize(16).fontColor(Theme.blue()).margin({ left: 4 })
-            }.layoutWeight(1).height(38).onClick(() => {
-              this.stack.pop();
-            })
-          }
-          .width('100%').padding({ left: 24, right: 24, top: 48, bottom: 10 })
-
+          // 顶部返回交给系统原生标题栏
           if (this.app === undefined) {
             LoadingProgress().width(48).height(48).color(Theme.blue()).margin({ top: 100 })
           } else {
-            Scroll() {
+            Scroll(this.sc) {
               Column() {
                 Row() {
                   Image(this.app.icon.length === 0 ? $r('app.media.ic_watch') : C.SITE + this.app.icon)
@@ -306,19 +295,27 @@ export struct DetailPage {
                 .margin({ left: 24, right: 24, top: 8 })
 
                 Column().height(96)
-              }.width('100%')
+              }
+              // 首屏留白放在滚动内容内部：Scroll 自己从 y=0 铺满，
+              // 往上滚时内容才钻得进半透明标题栏底下，模糊 / 材质才看得见
+              .width('100%').padding({ top: Theme.BAR_H() })
             }
             .layoutWeight(1).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
           }
         }
-        .width('100%').height('100%').backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+        .width('100%').height('100%')
+        .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
         ProgressOverlay({ visible: this.showProgress, pct: this.pct, message: this.msg })
       }
       .width('100%').height('100%')
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('应用详情'))
+    .bindToScrollable([this.sc])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.stack.pop();
       return true;

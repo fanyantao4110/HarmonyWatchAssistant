@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Theme } from '../common/Theme';
 import { HuaweiIdArg } from '../common/Models';
 
@@ -26,6 +27,7 @@ const POLL_MS: number = 1500;
 export struct HuaweiIdPage {
   @Consume('navStack') stack: NavPathStack;
   @StorageLink('dark') dark: boolean = false;
+  @StorageProp('statusH') statusH: number = 0;
   @State hint: string = '正在打开华为开发者控制台，请完成华为账号登录，登录后自动返回。';
   @State loading: boolean = true;
   @State failed: boolean = false;
@@ -154,20 +156,14 @@ export struct HuaweiIdPage {
   }
 
   build() {
-    NavDestination() {
+    HdsNavDestination() {
       Column() {
         Row() {
-          Text('‹').width(40).height(40).textAlign(TextAlign.Center)
-            .fontSize(26).fontColor(Theme.tx()).backgroundColor(Theme.card()).borderRadius(20)
-            .onClick(() => this.giveUp())
-          Text('获取华为 ID').fontSize(18).fontWeight(FontWeight.Bold).fontColor(Theme.tx())
-            .layoutWeight(1).margin({ left: 12 })
+          Text(this.hint).fontSize(13).fontColor(Theme.tx2()).layoutWeight(1).lineHeight(19)
           if (this.loading) {
-            LoadingProgress().width(20).height(20).color(Theme.blue())
+            LoadingProgress().width(20).height(20).color(Theme.blue()).margin({ left: 8 })
           }
         }.width('100%')
-
-        Text(this.hint).fontSize(13).fontColor(Theme.tx2()).width('100%').margin({ top: 8 }).lineHeight(19)
 
         Web({ src: TARGET, controller: this.controller })
           .width('100%').layoutWeight(1).margin({ top: 12 })
@@ -211,10 +207,14 @@ export struct HuaweiIdPage {
             .onClick(() => this.reload())
         }
       }
-      .width('100%').height('100%').padding(16).backgroundColor(this.dark ? '#000000' : '#F2F2F7')
+      .width('100%').height('100%').padding({ left: 16, right: 16, top: 16 + Theme.BAR_H(), bottom: 16 })
+      .backgroundColor(this.dark ? '#000000' : '#F2F2F7')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    // 标题栏交给 HdsNavDestination（Theme.hdsBar）：沉浸式渐变模糊 + 沉浸光感材质 + 中大号标题；
+    // 背板铺到屏幕最上沿靠页面本体的 ignoreLayoutSafeArea 扩到状态栏区域；标题栏内容带的状态栏避让在 Theme.hdsBar 里（avoidLayoutSafeArea: true）。
+    .titleBar(Theme.hdsBar('获取华为 ID'))
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.giveUp();
       return true;

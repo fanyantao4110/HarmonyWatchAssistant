@@ -262,43 +262,6 @@ export class Store {
     Store.saveDevices(list);
   }
 
-  /**
-   * 手工指定的 UDID。同一块表在安卓侧配对的是另一个蓝牙地址（GT 6 实测 tag34 第 2 字节减 1），
-   * 鸿蒙拿不到那个地址，所以第一次只能照抄安卓的值；指定后 WatchLink 会反查出是哪个候选地址
-   * 算出它的，存成 knownUdid + udidRule，以后新表按规律直接算。
-   */
-  static udidFix(mac: string): string {
-    return Store.cfgGet('udid_fix_' + Store.norm(mac), '');
-  }
-
-  static putUdidFix(mac: string, udid: string): void {
-    Store.cfgPut('udid_fix_' + Store.norm(mac), udid.trim().toUpperCase());
-  }
-
-  /**
-   * 反查出来的「这台表的地址 → 正确 UDID」映射。
-   * 手工指定一次之后，重连就不用再管了（只在推算不出正确地址时起作用）。
-   */
-  static knownUdid(mac: string): string {
-    return Store.cfgGet('udid_map_' + Store.norm(mac), '');
-  }
-
-  static putKnownUdid(mac: string, udid: string): void {
-    Store.cfgPut('udid_map_' + Store.norm(mac), udid.trim().toUpperCase());
-  }
-
-  /**
-   * 从上次反查里学到的地址规律，形如 "t34|1|-1"（tag34 第 2 字节减 1）。
-   * 换一块新表时先按这条规律试，省得每次都要手工指定。
-   */
-  static udidRule(): string {
-    return Store.cfgGet('udid_rule', '');
-  }
-
-  static putUdidRule(rule: string): void {
-    Store.cfgPut('udid_rule', rule);
-  }
-
   // ---------------- AGC ----------------
   static agcGet(k: string, def: string): string {
     if (Store.agc === undefined) {

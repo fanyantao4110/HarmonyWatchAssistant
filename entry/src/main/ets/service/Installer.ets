@@ -175,7 +175,7 @@ export class Installer {
       }
       const udid = WatchLink.I.udid;
       if (udid.length === 0) {
-        done(false, '读不到这台手表的 UDID，无法生成对得上的调试 Profile（等握手完成、诊断页有 UDID 再试）');
+        done(false, '读不到这台手表的 UDID，无法生成对得上的调试 Profile（等握手完成、运行日志里有 UDID 再试）');
         return;
       }
       L.i('install local udid=' + udid + ' bundle=' + fileName);
