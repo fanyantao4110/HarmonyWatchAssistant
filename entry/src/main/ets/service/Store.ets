@@ -76,6 +76,19 @@ export class Store {
       Store.auth.hasSync('auth_key_' + m);
   }
 
+  /**
+   * 这台设备是否真被用过（存过华为账号或鉴权密钥）。
+   * 跟 isKnown 的区别是排掉「只是被扫描记过名字」的条目——扫描记名字的设备
+   * 不该永久免过滤，否则一次误存就再也从列表里去不掉。
+   */
+  static usedDevice(mac: string): boolean {
+    if (Store.auth === undefined) {
+      return false;
+    }
+    const m = Store.norm(mac);
+    return Store.auth.hasSync('huawei_account_' + m) || Store.auth.hasSync('auth_key_' + m);
+  }
+
   static authKey(mac: string): string {
     if (Store.auth === undefined) {
       return '';

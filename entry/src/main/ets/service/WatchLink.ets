@@ -1,4 +1,4 @@
-import { access, ble, socket, connection } from '@kit.ConnectivityKit';
+import { access, ble, socket, connection, constant } from '@kit.ConnectivityKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -406,8 +406,10 @@ export class WatchLink {
   /**
    * 扫描附近设备。SPP 连接需要真实的蓝牙 MAC，所以走经典蓝牙发现；
    * 同时保留 BLE 扫描补充手表广播名称。
+   * 另外必须把系统已配对列表直接补进结果：手表一旦配对就不再广播可发现，
+   * 只等 bluetoothDeviceFind 会变成「已经配对手表反而搜不到」。
    */
-  startScan(cb: (name: string, addr: string, rssi: number) => void): void {
+  startScan(cb: (name: string, addr: string, rssi: number, paired?: boolean) => void): void {
     // 幂等：重复调用前先解绑旧监听，避免回调叠加导致列表重复
     try {
       connection.off('bluetoothDeviceFind');
@@ -419,6 +421,7 @@ export class WatchLink {
     } catch (e) {
       // ignore
     }
+    this.emitPaired(cb);
     try {
       connection.on('bluetoothDeviceFind', (addrs: Array<string>) => {
         for (const a of addrs) {
@@ -476,6 +479,51 @@ export class WatchLink {
       ble.off('BLEDeviceFind');
     } catch (e) {
       // ignore
+    }
+  }
+
+  /**
+   * 把系统已配对设备直接喂给扫描回调（paired 标记为 true）。
+   * 已配对的手表不再进可发现广播，经典发现和 BLE 扫描都拿不到它；
+   * 名称取不到时给空串，由页面按「HUAWEI Watch」兜底。
+   */
+  private emitPaired(cb: (name: string, addr: string, rssi: number, paired?: boolean) => void): void {
+    try {
+      const list = connection.getPairedDevices();
+      for (const a of list) {
+        if (a === undefined || a.length === 0) {
+          continue;
+        }
+        const nm = WatchLink.safeName(a);
+        cb(nm === '?' ? '' : nm, a, 0, true);
+      }
+      L.i('scan seed paired=' + list.length);
+    } catch (e) {
+      const err = e as BusinessError;
+      L.w('getPairedDevices fail code=' + err.code + ' msg=' + err.message);
+    }
+  }
+
+  /**
+   * 判断一台蓝牙设备像不像「华为手表」，两个条件取或：
+   * 1) 名字命中关键字（HUAWEI / HONOR / WATCH / BAND / GT / FIT）；
+   * 2) 蓝牙设备类别 CoD 是可穿戴（MAJOR_WEARABLE / WEARABLE_WRIST_WATCH）。
+   * 系统已配对列表里耳机、车机、电脑、键盘一大堆，只按「已配对」就列出来会把配对页刷满；
+   * 反过来只按名字过滤又会漏掉真机名不副实的表（内部代号那类），所以补上 CoD 这一路。
+   * CoD 拿不到（未配对 / 栈里没缓存）时按不匹配处理，交给名字那一关。
+   */
+  static watchLike(addr: string, name: string): boolean {
+    const u = name.toUpperCase();
+    if (u.includes('HUAWEI') || u.includes('HONOR') || u.includes('WATCH') || u.includes('BAND') ||
+      u.includes('GT') || u.includes('FIT')) {
+      return true;
+    }
+    try {
+      const dc = connection.getRemoteDeviceClass(WatchLink.canon(addr));
+      return dc.majorClass === constant.MajorClass.MAJOR_WEARABLE ||
+        dc.majorMinorClass === constant.MajorMinorClass.WEARABLE_WRIST_WATCH;
+    } catch (e) {
+      return false;
     }
   }
 

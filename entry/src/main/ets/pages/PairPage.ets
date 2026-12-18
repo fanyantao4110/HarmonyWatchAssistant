@@ -40,49 +40,60 @@ export struct PairPage {
     const known = Store.knownDevices();
     const arr: ScanRow[] = [];
     known.forEach((name: string, mac: string) => {
-      arr.push(new ScanRow(name, mac, 0, 12));
+      // 只列「真用过的」和「像手表的」：早先扫描顺手记下的耳机 / 车机名字不再出现在列表里
+      if (Store.usedDevice(mac) || WatchLink.watchLike(mac, name)) {
+        arr.push(new ScanRow(name, mac, 0, 12));
+      }
     });
     this.rows = arr;
   }
 
   private startScan(): void {
     this.scanning = true;
-    WatchLink.I.startScan((n: string, a: string, r: number) => {
-      this.onFound(n, a, r);
+    WatchLink.I.startScan((n: string, a: string, r: number, p?: boolean) => {
+      this.onFound(n, a, r, p === true);
     });
   }
 
-  private onFound(name: string, addr: string, rssi: number): void {
+  /**
+   * paired：来自系统已配对列表（这类设备不再广播可发现，只能这么补进来）。
+   * 但已配对列表里耳机、车机、电脑一大堆，所以同样要过 watchLike，
+   * 只有真存过华为账号 / 鉴权密钥的设备才免过滤；无名设备除已用过的一律不列。
+   */
+  private onFound(name: string, addr: string, rssi: number, paired: boolean = false): void {
     const nm = name.trim();
-    const known = Store.isKnown(addr);
-    if (nm.length === 0 && !known) {
+    const used = Store.usedDevice(addr);
+    if (nm.length === 0 && !used && !paired) {
       return;
     }
     const show = nm.length === 0 ? 'HUAWEI Watch' : nm;
-    if (!known && !this.looks(show)) {
+    if (!used && !WatchLink.watchLike(addr, nm)) {
       return;
     }
     const out: ScanRow[] = [];
     let hit = false;
     for (const r of this.rows) {
-      if (r.addr === addr) {
+      if (PairPage.same(r.addr, addr)) {
         r.name = show;
         r.rssi = rssi;
+        if (paired) {
+          r.bond = 12;
+        }
         hit = true;
       }
       out.push(r);
     }
     if (!hit) {
-      out.push(new ScanRow(show, addr, rssi, 10));
+      out.push(new ScanRow(show, addr, rssi, paired ? 12 : 10));
       Store.putKnown(addr, show);
     }
     this.rows = out;
   }
 
-  private looks(n: string): boolean {
-    const u = n.toUpperCase();
-    return u.includes('HUAWEI') || u.includes('HONOR') || u.includes('WATCH') || u.includes('BAND') ||
-      u.includes('GT') || u.includes('FIT');
+  /** 存储里是 12 位无冒号地址，扫描回调给的是冒号形式，同一台表得按同一个 key 认 */
+  private static same(a: string, b: string): boolean {
+    const k = (s: string): string => s.replaceAll(':', '').replaceAll('-', '').toUpperCase();
+    return k(a) === k(b);
   }
 
   private click(r: ScanRow): void {

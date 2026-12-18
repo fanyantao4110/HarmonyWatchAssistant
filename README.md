@@ -139,7 +139,7 @@ HarmonyWatchAssistant/
 | `Api` / `AppItem` / `Adapter` | `Repo` / `Models.AppItem` / `StoreTab.appCard` | 目录 + 包列表、搜索、可下载/悬赏分段 |
 | `DetailActivity` | `DetailPage` | 80vp 图标、三项统计、分享/复制链接、适配 chips、截图横滑、介绍、版本表、悬赏弹窗 |
 | `AppManagerActivity` | `AppManagerPage` | 已安装列表、安装（直接/签名）、表盘直接传输/替换法、设为当前表盘、卸载 |
-| `PairActivity` | `PairPage` | 扫描列表、长按改华为账号、连接后返回 |
+| `PairActivity` | `PairPage` | 扫描列表（含系统已配对设备，见第八章「已配对反而搜不到」）、长按改华为账号、连接后返回 |
 | `HuaweiAuth` / `HuaweiIdActivity` | `HuaweiIdPage` | 内置 WebView（电脑版 UA）加载开发者控制台，自动从 Cookie `x-hd-grey` 提取 `agcTeamId-(\d+)`，取到后回到账号弹窗并回填 |
 | `DevicesActivity` | `DevicesPage` | 同步到 AGC 并申请 Profile、复制 UDID、删除记录 |
 | `HapSigner` / `P7b` / `Der` | `HapSigner` / `P7b` / `Der` | 华为 HAP 容器、proBlock、CMS(SHA256/ECDSA)、signHead、手写 ZIP |
@@ -170,6 +170,11 @@ HarmonyWatchAssistant/
 5. GATT 回退：SPP 全失败后走 `ble.createGattClientDevice` → 服务 `FE86` / 写 `FE01` / 通知 `FE02`，MTU 协商后按 `max(20, mtu-3)` 切片串行写入。
 
 - 扫描：`connection.startBluetoothDiscovery()` + `on('bluetoothDeviceFind')` 取真实 MAC，BLE 扫描作补充；
+  开扫时先 `connection.getPairedDevices()` 把**系统已配对设备**直接补进结果（`emitPaired`，回调多带一个
+  `paired` 标记）——已配对的手表不再广播可发现，只等 `bluetoothDeviceFind` 会「已经配对反而搜不到」；
+  补进来的设备一律再过 `WatchLink.watchLike()`：名字命中 HUAWEI/HONOR/WATCH/BAND/GT/FIT **或** 蓝牙设备类别
+  `connection.getRemoteDeviceClass()` 是可穿戴（`MAJOR_WEARABLE` / `WEARABLE_WRIST_WATCH`），
+  否则已配对列表里的耳机、车机、电脑会一起涌进配对页；
 - 分帧：首帧 `flag=1`（含 service/command），中间 `flag=2`，末帧 `flag=3`；`len = 2 + (first?2:0) + n`；每帧独立 CRC；
 - GATT 额外切片：`Proto.transportChunks(frames, gattWriteSize)`，与安卓 `HuaweiProtocol.transportChunks` 一致。
 
@@ -651,4 +656,58 @@ assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警（Theme.ets 那
 `.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 354edd7c06d3bab9…7c5035e0）。
 产物 HarmonyWatchAssistant-1.5-hdstitle-unsigned.hap 1553622 B（sha256 41321be6bc5caa28…63d06b4e7）、
 HarmonyWatchAssistant-1.5-hdstitle-unsigned.app 1555006 B（sha256 ee4c81d7aef53ef4…03586847）。
+
+1.5 已发布：tag `v1.5.0`（annotated，指 `4c9a48b`）+ GitHub Release「鸿蒙手表助手 1.5（未签名包）」，
+资产为上文的 hap 与 `.app.zip`（GitHub 不允许直接传 `.app`，沿用 1.4 的打包方式）。
+
+1.5 配对扫描修正（真机反馈：**手表已经被配对，就搜不到手表了**）：
+`startScan()` 原来只挂 `connection.on('bluetoothDeviceFind')` + BLE 扫描，这两条路都只能拿到**正在广播可发现**
+的设备；手表一旦跟手机配对成功就退出可发现模式，于是「第一次能搜到、配对完再也搜不到」，
+用户只能去系统设置里取消配对才能重新扫到。改动：
+1) `service/WatchLink.ets`：`startScan` 回调签名加可选第 4 参 `paired?: boolean`；
+   解绑旧监听之后、起发现之前先调新方法 `emitPaired(cb)` —— 遍历 `connection.getPairedDevices()`，
+   名字用现成的 `WatchLink.safeName()`（取不到给空串，由页面按「HUAWEI Watch」兜底），
+   逐个以 `paired=true` 喂回回调，并记一条 `scan seed paired=N` 日志；
+   放在最前面是因为经典发现起不来（权限/射频占用）时，已配对列表仍然能出结果。
+2) `pages/PairPage.ets`：`onFound` 加 `paired` 形参，paired 的行**跳过**「名字为空丢弃」和
+   「名字不像华为手表就丢弃」两道过滤（否则已配对设备会被 `looks()` 拦掉），并按 `ScanRow.bond=12`
+   直接显示成「已配对」；后续 `bluetoothDeviceFind` / BLE 再报同一地址时只更新名字与 rssi，不会把 12 冲掉。
+连接链路本身不用改：`ensurePaired()` 一开始就查 `getPairState`，已配对直接跳过 `pairDevice`。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL，无新增告警（WatchLink / PairPage 的告警集合与上一版逐条一致，
+只是行号整体后移）；codelinter WatchLink / PairPage → No defects found；
+解包核对 `.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 3cc543e0937112aa…b45abe18），
+新字符串 `scan seed paired` 命中。
+产物 HarmonyWatchAssistant-1.5-pairedscan-unsigned.hap 1555861 B（sha256 dca61aea3abc725e…e92104e9）、
+HarmonyWatchAssistant-1.5-pairedscan-unsigned.app 1557245 B（sha256 5009e7304600b753…bd4bbe3f）。
+
+1.5 扫描列表过滤（真机反馈：**设备列表里列了一堆不是华为手表的设备**）：
+上一条修复留下的副作用——`emitPaired` 把 `getPairedDevices()` 整个列表喂进回调，而 `PairPage.onFound`
+当时对 `paired=true` 的行**跳过了名字过滤**，于是手机上配过的耳机、车机、笔记本、键盘全进了配对页；
+更糟的是这些行还会被 `Store.putKnown()` 写进持久化，之后 `Store.isKnown()` 为真又永久免过滤，
+列表只会越来越脏。改动：
+1) `service/WatchLink.ets`：新增 `static watchLike(addr, name)` —— 名字命中 HUAWEI / HONOR / WATCH / BAND /
+   GT / FIT **或** `connection.getRemoteDeviceClass(canon(addr))` 的 `majorClass == MAJOR_WEARABLE`
+   （`WEARABLE_WRIST_WATCH` 也算），两个条件取或：只看名字会漏掉名不副实的真表，只看 CoD 又拿不到未缓存类别的
+   设备；`@kit.ConnectivityKit` 追加 import `constant`。
+2) `service/Store.ets`：新增 `static usedDevice(mac)` —— 只认 `huawei_account_` / `auth_key_` 两类记录，
+   区别于 `isKnown()`（后者含「扫描时顺手记下的名字」）。
+3) `pages/PairPage.ets`：`onFound` 的免过滤条件从 `isKnown` 换成 `usedDevice`，并删掉本地 `looks()`，
+   统一走 `WatchLink.watchLike`；`paired` 只保留「标成已配对 bond=12」的作用，不再当免过滤通行证；
+   `restore()` 同样只列 `usedDevice || watchLike` 的历史条目，之前存进去的耳机 / 车机不再出现在列表里
+   （记录本身不删，避免动用户数据）；新增 `same(a, b)` 按去冒号大写比较地址 —— 存储里是 12 位无冒号、
+   扫描回的是冒号形式，原来 `r.addr === addr` 认不出同一台表，会重复列两行。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL；codelinter WatchLink / Store / PairPage → No defects found；
+新增的两条 `Function may throw exceptions` 是 `Store.usedDevice` 里的 `hasSync`，与既有 `isKnown` 同一类提示；
+解包核对 `.app` 内嵌 hap 的 modules.abc 与独立 hap 逐字节一致（sha256 81b0ef21e78a31ba…5b4ad210），
+`getRemoteDeviceClass` 命中。
+产物 HarmonyWatchAssistant-1.5-scanfilter-unsigned.hap 1558553 B（sha256 fcc94f163e7bd440…7ea34516）、
+HarmonyWatchAssistant-1.5-scanfilter-unsigned.app 1559937 B（sha256 603ffbc0b029b8cf…8a32f41fc）。
+
+1.5.1 发版：`AppScope/app.json5` 升到 `versionName 1.5.1` / `versionCode 151`（hap 内 module.json 已核对），
+内容即上面两条修复（已配对设备能扫到 + 列表只留手表）。`modules.abc` 与 scanfilter 版逐字节一致
+（sha256 81b0ef21e78a31ba…5b4ad210），只有版本配置变了。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL。
+产物 HarmonyWatchAssistant-1.5.1-unsigned.hap 1558557 B（sha256 53ce8dd1ce74ebfe…86e1f28a）、
+HarmonyWatchAssistant-1.5.1-unsigned.app 1559943 B（sha256 9dc415b50ef58da0…d6646ba822ef）。
+tag `v1.5.1` + Release「鸿蒙手表助手 1.5.1（未签名包）」，`v1.5.0` 保持原样不动。
 ```
