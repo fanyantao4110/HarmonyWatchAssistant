@@ -709,5 +709,7 @@ HarmonyWatchAssistant-1.5-scanfilter-unsigned.app 1559937 B（sha256 603ffbc0b02
 assembleHap / assembleApp 均 BUILD SUCCESSFUL。
 产物 HarmonyWatchAssistant-1.5.1-unsigned.hap 1558557 B（sha256 53ce8dd1ce74ebfe…86e1f28a）、
 HarmonyWatchAssistant-1.5.1-unsigned.app 1559943 B（sha256 9dc415b50ef58da0…d6646ba822ef）。
-tag `v1.5.1` + Release「鸿蒙手表助手 1.5.1（未签名包）」，`v1.5.0` 保持原样不动。
+tag `v1.5.1`（annotated，对象 `c6f4bf26`，指 `81f6fd2`）+ Release「鸿蒙手表助手 1.5.1（未签名包）」
+https://github.com/fanyantao4110/HarmonyWatchAssistant/releases/tag/v1.5.1 ，已标 Latest；
+资产 hap 与 `.app.zip`（外层 zip 自身 sha256 4f16850e8b0cee28…38225f312，GitHub digest 与本地一致），`v1.5.0` 保持原样不动。
 ```
