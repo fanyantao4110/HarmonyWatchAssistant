@@ -4,12 +4,51 @@ import { common } from '@kit.AbilityKit';
 import { U } from '../common/Util';
 
 import { Dir } from '../common/Dir';
-/** 解包后的表盘信息 */
+import { PayloadKinds } from './PayloadKinds';
+
+/** 预览图大小上限，对应腕镜 HwtSource.MAX_PREVIEW_BYTES */
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
+/** 解包后的表盘信息（对齐腕镜 1.2.x 的 HwtSource + SourceInfo 展示口径） */
 export class FacePack {
+  /** 当前选定的直装载荷路径，随 chosen 变化 */
   payloadPath: string = '';
   title: string = '';
   version: string = '';
   honor: boolean = false;
+  /**
+   * 当前选定载荷的形态，取值同 PayloadKinds：
+   *   bin       —— 内层 watchface.bin（经典表盘），直装和替换法都能用
+   *   container —— 内层资源容器 ZIP 原字节（WATCH 全能模式的 XML 格式），只能直装
+   */
+  kind: string = '';
+  /** 用户选的原始 .hwt 文件名（弹窗与日志里显示用） */
+  fileName: string = '';
+  /** 外层 .hwt 字节数 */
+  sourceBytes: number = 0;
+  /** 当前选定载荷的字节数 */
+  payloadBytes: number = 0;
+  /** description.xml 里的 <screen>，腕镜在文件信息卡上显示为「屏幕」 */
+  screen: string = '';
+  /** 解出来的预览图路径（没有则空串），只作展示，不参与传输 */
+  previewPath: string = '';
+  /** 这个包里实际可用的载荷类型，供界面上的格式选择 */
+  kinds: string[] = [];
+  /** 内层 watchface.bin 路径（可替换法使用） */
+  binPath: string = '';
+  /** 内层资源容器原字节路径（全能模式直装） */
+  containerPath: string = '';
+  /** 解包目录，「清除导入缓存」时整目录删除 */
+  dir: string = '';
+}
+
+/** 内层资源容器的探测结果 */
+class InnerPayload {
+  /** 容器内的 watchface.bin 路径，没有则空串 */
+  bin: string = '';
+  /** 容器里除 watchface.bin 外还有 watchface/ 资源树 —— 全能模式 XML 的标志 */
+  tree: boolean = false;
+  /** 内层资源本身是不是 ZIP */
+  zip: boolean = false;
 }
 
 /** 解包后的应用载荷（华为 app.bin 容器） */
@@ -87,35 +126,107 @@ export class HapInspector {
     return txt.substring(s, j).trim();
   }
 
-  /** 若 candidate 本身是 zip 且内含 watchface.bin，返回解出的文件路径 */
-  private static async unwrapNested(candidate: string, tmp: string, tag: string): Promise<string> {
-    const head = HapInspector.read(candidate);
-    if (head.length < 4 || head[0] !== 0x50 || head[1] !== 0x4b) {
-      return candidate;
+  /**
+   * 探内层资源容器：是 ZIP 就解到 sub，取出 watchface.bin，
+   * 并判断容器里是否还有 watchface/ 资源树（全能模式 XML 的标志）。
+   */
+  private static async inspectInner(res: string, tmp: string, tag: string): Promise<InnerPayload> {
+    const out = new InnerPayload();
+    const head = HapInspector.read(res);
+    out.zip = head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b;
+    if (!out.zip) {
+      return out;
     }
     const sub = tmp + '/nested_' + tag;
     Dir.ensure(sub);
     try {
-      await zlib.decompressFile(candidate, sub);
+      await zlib.decompressFile(res, sub);
     } catch (e) {
-      return candidate;
+      return out;
     }
     const files: string[] = [];
     HapInspector.listFiles(sub, '', files);
     for (const p of files) {
       if (HapInspector.fileName(p) === 'watchface.bin') {
-        return sub + '/' + p;
+        out.bin = sub + '/' + p;
+      } else if (p.toLowerCase().indexOf('watchface/') === 0) {
+        out.tree = true;
       }
     }
-    return candidate;
+    return out;
+  }
+
+  /** 预览图候选名，取自腕镜 HwtSource.extractPreview 的同名列表 */
+  private static readonly PREVIEW_CANDIDATES: string[] = [
+    'preview/cover.jpg', 'preview/cover.jpeg', 'preview/cover.png', 'preview/cover.webp', 'preview/cover.gif',
+    'preview/preview.png', 'preview/preview.jpg', 'preview/preview.jpeg', 'preview/preview.webp',
+    'preview/preview.gif', 'preview.png', 'preview.jpg', 'preview.jpeg', 'preview.webp', 'preview.gif',
+    'cover.png', 'cover.jpg', 'cover.jpeg', 'cover.webp',
+    'preview/icon_small.png', 'preview/icon_small.jpg', 'preview/icon_small.jpeg', 'preview/icon_small.webp'
+  ];
+
+  /**
+   * 抽一张预览图到解包目录（旁路信息，取不到不影响安装）。
+   * 只认固定候选成员 + 图片头 + 2 MB 上限，与腕镜一致。
+   */
+  private static extractPreview(tmp: string, files: string[]): string {
+    const lower: string[] = [];
+    for (const rel of files) {
+      lower.push(rel.toLowerCase());
+    }
+    for (const cand of HapInspector.PREVIEW_CANDIDATES) {
+      for (let i = 0; i < lower.length; i++) {
+        if (lower[i] !== cand && !lower[i].endsWith('/' + cand)) {
+          continue;
+        }
+        const full = tmp + '/' + files[i];
+        try {
+          const st = fs.statSync(full);
+          if (st.size <= 0 || st.size > MAX_PREVIEW_BYTES) {
+            continue;
+          }
+          const bytes = HapInspector.read(full);
+          if (!HapInspector.previewMagic(bytes)) {
+            continue;
+          }
+          const dst = tmp + '/preview.image';
+          fs.copyFileSync(full, dst);
+          return dst;
+        } catch (e) {
+          // 坏图、读不了都只当没有预览
+        }
+      }
+    }
+    return '';
+  }
+
+  /** PNG / JPEG / WEBP(RIFF) / GIF 文件头 */
+  private static previewMagic(b: Uint8Array): boolean {
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 &&
+      b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) {
+      return true;
+    }
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+      return true;
+    }
+    if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+      return true;
+    }
+    return b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 &&
+      (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61;
   }
 
   /**
-   * 从 .hwt 解出可直接传输的表盘载荷。
+   * 从 .hwt 解出表盘载荷与展示信息。
    * 优先 honor 包（description.xml 以 <HnTheme 开头）里的 com.honor.watchface，
    * 否则用 com.huawei.watchface，再次是任意 *watchface.bin。
+   *
+   * 载荷类型按腕镜 PayloadKinds 的口径分 bin / container 两种：
+   * 内层容器带 watchface/ 资源树时才算 XML 格式（全能模式直装），
+   * 能取到 watchface.bin 才算 BIN 格式（替换法只认这一种）。
    */
-  static async extractFace(ctx: common.Context, path: string): Promise<FacePack | undefined> {
+  static async extractFace(ctx: common.Context, path: string, fileName: string): Promise<FacePack | undefined> {
     const tmp = ctx.cacheDir + '/hwt_' + Date.now();
     Dir.reset(tmp);
     try {
@@ -147,33 +258,86 @@ export class HapInspector {
       }
     }
     const honor = desc.trim().startsWith('<HnTheme');
-    let chosen = '';
+    let resource = '';
     if (honor && honorBin.length > 0) {
-      chosen = honorBin;
+      resource = honorBin;
     } else if (huaweiBin.length > 0) {
-      chosen = huaweiBin;
+      resource = huaweiBin;
     } else if (honorBin.length > 0) {
-      chosen = honorBin;
-    } else if (anyBin.length > 0) {
-      chosen = anyBin;
+      resource = honorBin;
     }
-    if (chosen.length === 0) {
-      return undefined;
-    }
-    const payload = await HapInspector.unwrapNested(chosen, tmp, 'p');
     const pack = new FacePack();
-    pack.payloadPath = payload;
+    pack.dir = tmp;
+    pack.fileName = fileName.length > 0 ? fileName : HapInspector.fileName(path);
+    pack.honor = honor;
     pack.title = HapInspector.xmlText(desc, 'title');
     pack.version = HapInspector.xmlText(desc, 'version');
-    pack.honor = honor;
+    pack.screen = HapInspector.xmlText(desc, 'screen');
+    pack.previewPath = HapInspector.extractPreview(tmp, files);
+    let srcBytes = 0;
+    try {
+      srcBytes = fs.statSync(path).size;
+    } catch (e) {
+      srcBytes = 0;
+    }
+    pack.sourceBytes = srcBytes;
+
+    let bin = '';
+    if (resource.length > 0) {
+      const inner = await HapInspector.inspectInner(resource, tmp, 'p');
+      bin = inner.bin;
+      if (!inner.zip) {
+        // 内层资源不是 ZIP，本身就是经典 BIN 载荷
+        bin = resource;
+      } else if (inner.tree) {
+        pack.containerPath = resource;
+      }
+    }
+    if (bin.length === 0) {
+      bin = anyBin;
+    }
+    if (bin.length > 0) {
+      pack.binPath = bin;
+      pack.kinds.push(PayloadKinds.BIN);
+    }
+    // kinds 的顺序与安卓 PayloadKinds.available 一致：bin 在前、container 在后
+    if (pack.containerPath.length > 0) {
+      pack.kinds.push(PayloadKinds.CONTAINER);
+    }
+    if (pack.kinds.length === 0) {
+      // 没有可用载荷也带上解包目录，调用方才能清掉这份缓存
+      return pack;
+    }
+    // 默认选 BIN：本工具主力机型是 GT / FIT 与 WATCH 省电模式，替换法也只认 BIN
+    HapInspector.chooseKind(pack, PayloadKinds.BIN);
     return pack;
   }
 
-  /** 新增表盘时用的随机载荷名（固件要求 name_version 形式） */
-  static randomFaceName(pack: FacePack): string {
-    const n = Math.floor(Math.random() * 1000000000);
-    const ver = pack.version.length > 0 ? pack.version : '1.0.0';
-    return String(n) + '_' + ver;
+  /**
+   * 切换直装载荷类型（对应腕镜 PayloadSelectionPolicy.selectPayloadKind）。
+   * 只接受这个包里实际可用的类型；替换法永远用 binPath，不受这里影响。
+   */
+  static chooseKind(pack: FacePack, kind: string): boolean {
+    if (pack.kinds.indexOf(kind) < 0) {
+      return false;
+    }
+    pack.kind = kind;
+    pack.payloadPath = kind === PayloadKinds.BIN ? pack.binPath : pack.containerPath;
+    try {
+      pack.payloadBytes = pack.payloadPath.length > 0 ? fs.statSync(pack.payloadPath).size : 0;
+    } catch (e) {
+      pack.payloadBytes = 0;
+    }
+    return true;
+  }
+
+  /** 丢弃解包目录（界面上的「清除导入缓存」），连解出来的载荷文件一起删掉 */
+  static dropFaceCache(pack: FacePack | undefined): void {
+    if (pack === undefined || pack.dir.length === 0) {
+      return;
+    }
+    // Dir.remove 内部已逐项容错
+    Dir.remove(pack.dir);
   }
 
   // ---------------- 应用包（华为 app.bin 容器） ----------------

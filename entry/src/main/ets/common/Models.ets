@@ -146,6 +146,14 @@ export class WatchItem {
   mine: boolean = false;
   /** 固件实测拒绝改写它（100014 / need=0）：本表固件不给预置槽的 type 位，只能靠失败记忆 */
   rejected: boolean = false;
+  /** 0x27/0x02 里 tag3 原样的资源 ID（长编号含下划线时不能再从 identifier 反推） */
+  resId: string = '';
+  /** 长编号表盘：编号超过常规 32 字节上限，腕镜 1.2.1 起只允许「启用」，不参与替换 / 删除 */
+  extId: boolean = false;
+  /** 列表明确回了 0 长度的 version（不是缺 tag4）：可删除，但没有可替换的版本基线 */
+  emptyVer: boolean = false;
+  /** 同一资源 ID 在本次列表里出现多次，无法确定操作目标 */
+  ambiguous: boolean = false;
 
   subOf(): string {
     const parts: string[] = [];

@@ -4,8 +4,9 @@ import { AppItem, Pkg, WatchItem } from '../common/Models';
 import { Net } from './Net';
 import { Agc } from './Agc';
 import { HapSigner } from './HapSigner';
-import { HapInspector } from './HapInspector';
+import { HapInspector, FacePack } from './HapInspector';
 import { WatchLink } from './WatchLink';
+import { WatchfaceReplace } from './WatchfaceReplace';
 import { U } from '../common/Util';
 import { Crypto } from './Crypto';
 
@@ -118,39 +119,13 @@ export class Installer {
       const fileName = path.substring(path.lastIndexOf('/') + 1);
       if (isFace) {
         onProgress(12, '正在解析表盘包…');
-        const pack = await HapInspector.extractFace(ctx, path);
-        if (pack === undefined) {
+        const pack = await HapInspector.extractFace(ctx, path, fileName);
+        if (pack === undefined || pack.kinds.length === 0) {
+          HapInspector.dropFaceCache(pack);
           done(false, '表盘包里没有可识别的 watchface 载荷');
           return;
         }
-        // 新增表盘：固件要求 name_version 形式的随机载荷名
-        const name = HapInspector.randomFaceName(pack);
-        const st = fs.statSync(pack.payloadPath);
-        onProgress(80, '推送表盘文件…');
-        // ★ 结论必须取自在途事务的 onInstallDone：installFile() 的 Promise
-        // 成功和失败都会 resolve，直接 done(true) 会把「手表拒绝安装包」报成成功。
-        const link = WatchLink.I;
-        const prevInstall = link.onInstall;
-        const prevDone = link.onInstallDone;
-        let ok = false;
-        let verdict = '';
-        link.onInstall = (pct: number, msg: string) => {
-          prevInstall(pct, msg);
-          onProgress(Math.min(99, 80 + Math.round(pct * 0.19)), '推送表盘文件…' + msg);
-        };
-        link.onInstallDone = (o: boolean, m: string) => {
-          prevDone(o, m);
-          ok = o;
-          verdict = m;
-        };
-        await link.installFile(pack.payloadPath, name, true);
-        link.onInstall = prevInstall;
-        link.onInstallDone = prevDone;
-        if (!ok) {
-          done(false, verdict.length > 0 ? verdict : '表盘传输失败');
-          return;
-        }
-        done(true, verdict.length > 0 ? verdict : ('表盘已传输：' + U.humanSize(st.size)));
+        await Installer.installFace(pack, onProgress, done);
         return;
       }
       if (direct) {
@@ -209,30 +184,97 @@ export class Installer {
   }
 
   /**
-   * 表盘替换法：从 .hwt 解出 watchface 载荷，交给 WatchLink 走 0x27/0x03 + 0x28 事务。
-   * target 必须是手表上已存在的普通表盘（AppManagerPage 已过滤）。
+   * 表盘直装（新增一个表盘槽）：载荷名对齐腕镜 1.2.3 的 DirectInstallTargetPolicy，
+   * 固定在首位 2 的九位 ID 区间并避开手表上已占用的资源 ID，版本固定 1.0.0。
+   * 运动健康 17.0.8.320 会把首位 6~9 的 ID 归一化并标成会员免费表盘，所以不能再随机裸取。
    */
-  static async installFaceReplace(target: WatchItem, path: string, onProgress: (pct: number, msg: string) => void,
+  static async installFace(pack: FacePack, onProgress: (pct: number, msg: string) => void,
     done: (ok: boolean, msg: string) => void): Promise<void> {
-    const ctx = Installer.ctx;
-    if (ctx === undefined) {
-      done(false, '内部错误：上下文未初始化');
-      return;
-    }
     try {
       if (!WatchLink.I.ready) {
         done(false, '手表连接未就绪');
         return;
       }
-      onProgress(5, '正在解析表盘包…');
-      const pack = await HapInspector.extractFace(ctx, path);
+      if (pack.payloadPath.length === 0 || pack.payloadBytes <= 0) {
+        done(false, '该 HWT 未找到可传输的表盘内容');
+        return;
+      }
+      const link = WatchLink.I;
+      const occupied: string[] = [];
+      for (const f of link.faces) {
+        const id = WatchfaceReplace.idOf(f);
+        if (id.length > 0) {
+          occupied.push(id);
+        }
+      }
+      const name = WatchfaceReplace.directFileName(occupied);
+      if (name.length === 0) {
+        done(false, '手表上首位 2 的表盘编号已占满，先删掉几个表盘再试');
+        return;
+      }
+      L.i('face direct id=' + name + ' kind=' + pack.kind + ' bytes=' + pack.payloadBytes +
+        ' occupied=' + occupied.length);
+      onProgress(80, '推送表盘文件…');
+      // ★ 结论必须取自在途事务的 onInstallDone：installFile() 的 Promise
+      // 成功和失败都会 resolve，直接 done(true) 会把「手表拒绝安装包」报成成功。
+      const prevInstall = link.onInstall;
+      const prevDone = link.onInstallDone;
+      let ok = false;
+      let verdict = '';
+      link.onInstall = (pct: number, msg: string) => {
+        prevInstall(pct, msg);
+        onProgress(Math.min(99, 80 + Math.round(pct * 0.19)), '推送表盘文件…' + msg);
+      };
+      link.onInstallDone = (o: boolean, m: string) => {
+        prevDone(o, m);
+        ok = o;
+        verdict = m;
+      };
+      await link.installFile(pack.payloadPath, name, true);
+      link.onInstall = prevInstall;
+      link.onInstallDone = prevDone;
+      if (!ok) {
+        done(false, verdict.length > 0 ? verdict : '表盘传输失败');
+        return;
+      }
+      done(true, verdict.length > 0 ? verdict : ('表盘已传输：' + U.humanSize(pack.payloadBytes) + '（编号 ' + name + '）'));
+    } catch (e) {
+      L.e('install face fail: ' + (e as Error).message);
+      done(false, (e as Error).message);
+    }
+  }
+
+  /**
+   * 表盘替换法：用已解出的 BIN 载荷，交给 WatchLink 走 0x27/0x03 + 0x28 事务。
+   * target 必须是手表上已存在的普通表盘（表盘管理页已按 FacePolicy 过滤）。
+   */
+  static async installFaceReplace(target: WatchItem, pack: FacePack | undefined,
+    onProgress: (pct: number, msg: string) => void,
+    done: (ok: boolean, msg: string) => void): Promise<void> {
+    try {
+      if (!WatchLink.I.ready) {
+        done(false, '手表连接未就绪');
+        return;
+      }
       if (pack === undefined) {
-        done(false, '表盘包里没有可识别的 watchface 载荷');
+        done(false, '表盘包已失效，请重新点「选择 HWT」。');
+        return;
+      }
+      // 腕镜 1.2.0 起的硬规则：替换法只用经典 BIN 载荷，XML 资源容器（WATCH 全能模式）
+      // 没有验证过的覆盖路径，传上去必然被固件拒收，这里提前拦住别浪费一次事务。
+      if (pack.binPath.length === 0) {
+        done(false, '这个 .hwt 里只有全能模式的 XML 资源容器，不支持替换法安装。' +
+          '请改用「直接安装」，或换 BIN 格式（含 watchface.bin）的表盘包。');
         return;
       }
       onProgress(15, pack.title.length > 0 ? ('表盘：' + pack.title) : '表盘已解析');
-      const st = fs.statSync(pack.payloadPath);
-      onProgress(20, '准备替换：' + U.humanSize(st.size));
+      let size = pack.payloadBytes;
+      try {
+        size = fs.statSync(pack.binPath).size;
+      } catch (e) {
+        // 拿不到大小就沿用解包时记下的
+      }
+      onProgress(20, '准备替换：' + U.humanSize(size));
       const link = WatchLink.I;
       const prevInstall = link.onInstall;
       link.onInstall = (pct: number, msg: string) => {
@@ -246,7 +288,7 @@ export class Installer {
         link.onInstallDone = prevDone;
         done(ok, msg);
       };
-      await link.startFaceReplace(target, pack.payloadPath, path.substring(path.lastIndexOf('/') + 1));
+      await link.startFaceReplace(target, pack.binPath, pack.fileName);
     } catch (e) {
       done(false, (e as Error).message);
     }

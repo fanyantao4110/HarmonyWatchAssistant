@@ -46,4 +46,34 @@ export class Dir {
     Dir.clean(path);
     Dir.ensure(path);
   }
+
+  /**
+   * 递归删除目录。fileIo 没有 rmSync / 递归 rmdir，只能自己走一遍；
+   * 任何一项失败都跳过（cacheDir 里的残留最终由系统回收）。
+   */
+  static remove(path: string): void {
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(path);
+    } catch (e) {
+      return;
+    }
+    for (const nm of names) {
+      const full = path + '/' + nm;
+      try {
+        if (fs.statSync(full).isDirectory()) {
+          Dir.remove(full);
+          continue;
+        }
+        fs.unlinkSync(full);
+      } catch (e) {
+        // 占用或权限问题，忽略
+      }
+    }
+    try {
+      fs.rmdirSync(path);
+    } catch (e) {
+      // 删不掉就算了
+    }
+  }
 }

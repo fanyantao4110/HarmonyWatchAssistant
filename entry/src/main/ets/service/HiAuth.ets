@@ -149,7 +149,7 @@ export class HiSession {
 }
 
 export class HiStep {
-  /** 0 = 没认出来的响应（reason 说明原因）；1/2/3/4 = 对应握手步骤 */
+  /** 0 = 没认出来的响应（reason 说明原因）；1/2/3/4 = 对应握手步骤；-1 = 对端直接报错（errorCode/reason 是原文错误字段） */
   step: number = 0;
   errorCode: number = 0;
   isoSalt: Uint8Array | undefined = undefined;
@@ -298,6 +298,17 @@ export class HiChain {
       r.reason = '收尾 returnCode=' + rc;
       return r;
     }
+    // 对端直接报错：有的固件不套 payload、也不带回任何握手字段，只吐一个设备组错误，
+    // 例如已装官方运动健康的手表对 op=2 回 {"groupErrorMsg":32896}
+    const ek = HiChain.errKey(p, root);
+    if (ek.length > 0) {
+      const ev = String(has(p, ek) ? p[ek] : root[ek]);
+      const n = Number(ev);
+      r.step = -1;
+      r.errorCode = isNaN(n) ? 1 : Math.floor(n);
+      r.reason = ek + '=' + ev + (wrapped ? '' : '（在最外层，无 payload）');
+      return r;
+    }
     const bad: string[] = [];
     if (!wrapped) {
       bad.push('无 payload 外层');
@@ -311,6 +322,22 @@ export class HiChain {
     r.reason = '未识别的字段[' + r.keys + ']' + (bad.length > 0 ? ' ' + bad.join(' ') : '') +
       ' 原文=' + HiChain.preview(raw);
     return r;
+  }
+
+  /** 对端显式报错的字段名；值为空/0/false 不算报错，返回 '' 表示没找到 */
+  private static errKey(p: Record<string, Object>, root: Record<string, Object>): string {
+    const keys: string[] = ['groupErrorMsg', 'errorMsg', 'errorInfo', 'error', 'errorCode', 'failReason'];
+    for (const k of keys) {
+      if (!has(p, k) && !has(root, k)) {
+        continue;
+      }
+      const v = String(has(p, k) ? p[k] : root[k]);
+      if (v.length === 0 || v === '0' || v === 'false' || v === 'null') {
+        continue;
+      }
+      return k;
+    }
+    return '';
   }
 
   private static baseValue(s: HiSession, message: number, payload: string): string {

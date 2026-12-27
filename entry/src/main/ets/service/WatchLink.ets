@@ -307,6 +307,9 @@ export class WatchLink {
   private faceOp: number = 0;
   /** 普通表盘操作的文件名（name_version），重发与提示都要用 */
   private faceOpName: string = '';
+  /** 最后一次 0x27/0x03 实际下发的 tag1/tag2 原值：忙重试时原样复用，不再拆文件名 */
+  private faceOpId: string = '';
+  private faceOpVer: string = '';
   /** 100004「手表忙」恢复重试次数（安卓 recoverAfter100004：先重试，再重连） */
   private faceOpRetry: number = 0;
   private uploadRetry: number = 0;
@@ -2219,11 +2222,24 @@ export class WatchLink {
       ' token=' + L.hex(r.token, 32) + ' nonce=' + L.hex(r.nonce, 16) +
       ' encToken=' + L.hex(r.encAuthToken, 48));
     if (r.errorCode !== 0) {
-      this.hiTrace += '；手表拒绝，错误码 ' + r.errorCode +
-        (r.reason.length > 0 ? '（' + r.reason + '）' : '');
+      const sess = this.hi;
+      const why = r.reason.length > 0 ? r.reason : '错误码 ' + r.errorCode;
+      this.hiTrace += '；手表拒绝，' + why;
       L.w('hiChain rejected step=' + r.step + ' code=' + r.errorCode + ' reason=' + r.reason +
         ' keys=' + r.keys);
-      this.onAuthRequired('HiChain 返回错误码 ' + r.errorCode + '，请重新配对');
+      if (sess !== undefined && sess.op === 2) {
+        // 已入组鉴权（op=2）被设备组直接拒绝：本地那份密钥多半已经作废（最常见是手表侧的组关系
+        // 被官方运动健康改写）。继续拿它重连只会每次撞同一个错误，清掉后改走完整配对（手表端显示 PIN）。
+        Store.putSecret(this.addr, '');
+        this.secretKey = undefined;
+        this.pinCode = undefined;
+        this.pinRequested = false;
+        L.w('group error on op=2, stored secret dropped, restart pairing with PIN');
+        this.requestPin();
+        return;
+      }
+      this.onAuthRequired('手表端拒绝了本工具的配对请求（' + why + '）。手机上装有官方「华为运动健康」时，' +
+        '手表的设备组可能被它独占，先在运动健康里断开这台手表再重连；不要在手表上解除配对，那会清空手表数据。');
       return;
     }
     const s = this.hi;
@@ -2669,6 +2685,10 @@ export class WatchLink {
     }
     const inner = new Tlv();
     for (const f of this.faces) {
+      // 长编号不是常规资源 ID，发给手表只会换来一屏读不懂的错误名（安卓 listedKeys 同样排除）
+      if (f.extId) {
+        continue;
+      }
       const file = WatchfaceReplace.resourceIdOf(f.identifier);
       inner.put(131, new Tlv().putStr(4, file).serialize());
     }
@@ -2827,11 +2847,27 @@ export class WatchLink {
   private handleFaceList(t: Tlv): void {
     const items: WatchItem[] = [];
     this.loadFaceMemo();
-    for (const o of t.objects(129, 130)) {
+    const rows = t.objects(129, 130);
+    // 1.2.2：先按归一化 ID 数一遍，重复的只锁那几行（替换 / 启用 / 删除都定不了目标），
+    // 不再因为个别歧义行就把整份列表降级成只读。
+    const keyCount = new Map<string, number>();
+    for (const o of rows) {
+      const raw = o.firstString(3);
+      if (raw.length === 0) {
+        continue;
+      }
+      const k = WatchfaceReplace.resourceKey(raw);
+      keyCount.set(k, keyCount.get(k) === undefined ? 1 : (keyCount.get(k) as number) + 1);
+    }
+    let rowCount = 0;
+    for (const o of rows) {
+      const idField = o.first(3);
       const id = o.firstString(3);
       if (id.length === 0) {
         continue;
       }
+      rowCount++;
+      const verField = o.first(4);
       const ver = o.firstString(4);
       const flags = o.firstByte(5, 0);
       // 安卓 firstPresentInteger(6,8,9) 拿的是**字节数**（sizeBytes），不是 versionCode；
@@ -2857,6 +2893,15 @@ export class WatchLink {
       w.size = size;
       w.mine = this.faceOwn.has(id);
       w.rejected = this.faceReject.has(id);
+      w.resId = id;
+      // 1.2.1：WATCH 4 Pro 一类设备的列表会回 65~92 字节的长编号，只允许「启用」，
+      // 不能拿去替换 / 删除（安卓 Wire.extendedListId 同条件）
+      w.extId = WatchfaceReplace.extendedId(idField === undefined ? 0 : idField.length,
+        id, w.rawType, w.expandType, ver);
+      // 1.2.2：tag4 存在但长度 0，是固件明确给了「空版本」，不是缺字段——保留空值，不填默认
+      w.emptyVer = verField !== undefined && verField.length === 0 && ver.length === 0 &&
+        w.rawType >= 0 && /^[0-9]{1,11}$/.test(id);
+      w.ambiguous = (keyCount.get(WatchfaceReplace.resourceKey(id)) as number) > 1;
       w.kind = WatchfaceReplace.kind(w);
       w.status = WatchfaceReplace.flagsLabel(w);
       const det: string[] = [];
@@ -2880,11 +2925,16 @@ export class WatchLink {
       }
       w.details = det.join(' · ');
       // 与安卓 handleWatchfaceList 同款逐条日志，抓 hilog 就能看清每块表盘的原始 type 位
-      L.i('face item id=' + id + ' ver=' + ver + ' rawType=0x' + (w.rawType < 0 ? 'none' : flags.toString(16)) +
+      L.i('face item id=' + WatchfaceReplace.diagnosticId(w) + ' ver=' + ver + ' rawType=0x' +
+        (w.rawType < 0 ? 'none' : flags.toString(16)) +
         ' expand=' + w.expandType + ' size=' + size + ' kind=' + w.kind +
-        ' mine=' + w.mine + ' rejected=' + w.rejected +
+        ' mine=' + w.mine + ' rejected=' + w.rejected + ' ext=' + w.extId + ' emptyVer=' + w.emptyVer +
+        ' ambiguous=' + w.ambiguous +
         ' strict=' + WatchfaceReplace.isReplaceable(w) + ' (' + WatchfaceReplace.describe(w) + ')');
       items.push(w);
+    }
+    if (keyCount.size !== rowCount) {
+      L.w('face list duplicate resource ids: rows=' + rowCount + ' distinct=' + keyCount.size);
     }
     const tx00 = this.repl;
     if (items.length === 0 && !t.contains(129) && tx00 !== undefined && tx00.waitingPreList) {
@@ -3020,12 +3070,18 @@ export class WatchLink {
     return item.identifier + '_' + item.version;
   }
 
-  /** 对应安卓 watchfaceOperationTlv：按**第一个**下划线拆成 tag1=name、tag2=version，再带 tag3=操作 */
-  private sendFaceOp(fileName: string, op: number): void {
+  /** 对应安卓 watchfaceOperationTlv：tag1=资源 ID、tag2=版本、tag3=操作 */
+  private sendFaceOp(name: string, version: string, op: number): void {
+    this.faceOpId = name;
+    this.faceOpVer = version;
+    this.send(39, 3, new Tlv().putStr(1, name).putStr(2, version).putByte(3, op));
+  }
+
+  /** name_version 形式的载荷名入口（直装、替换事务用的都是拼好的名字） */
+  private sendFaceOpFile(fileName: string, op: number): void {
     const cut = fileName.indexOf('_');
-    const name = cut <= 0 ? fileName : fileName.substring(0, cut);
-    const ver = cut <= 0 ? '' : fileName.substring(cut + 1);
-    this.send(39, 3, new Tlv().putStr(1, name).putStr(2, ver).putByte(3, op));
+    this.sendFaceOp(cut <= 0 ? fileName : fileName.substring(0, cut),
+      cut <= 0 ? '' : fileName.substring(cut + 1), op);
   }
 
   deleteItem(item: WatchItem): void {
@@ -3035,7 +3091,8 @@ export class WatchLink {
       this.faceOp = 2;
       this.faceOpName = this.faceOpFileName(item);
       this.faceOpRetry = 0;
-      this.sendFaceOp(this.faceOpName, 2);
+      // 长编号里带下划线，不能再从拼出来的文件名反拆，直接用列表观察到的原值
+      this.sendFaceOp(WatchfaceReplace.idOf(item), item.version, 2);
     }
   }
 
@@ -3047,7 +3104,7 @@ export class WatchLink {
     this.faceOp = 1;
     this.faceOpName = this.faceOpFileName(item);
     this.faceOpRetry = 0;
-    this.sendFaceOp(this.faceOpName, 1);
+    this.sendFaceOp(WatchfaceReplace.idOf(item), item.version, 1);
   }
 
   // ---------------- 文件上传 ----------------
@@ -3114,7 +3171,7 @@ export class WatchLink {
     this.faceOpName = fileName;
     this.faceOpRetry = 0;
     this.activateInstall = true;
-    this.sendFaceOp(fileName, 1);
+    this.sendFaceOpFile(fileName, 1);
   }
 
   /** 每收到一次上传相关报文就续期，避免大包传输被固定超时误判 */
@@ -3398,7 +3455,7 @@ export class WatchLink {
     if (!WatchfaceReplace.isReplaceable(target)) {
       throw new Error('该表盘不能作为替换目标：' + WatchfaceReplace.describe(target));
     }
-    const resourceId = WatchfaceReplace.resourceIdOf(target.identifier);
+    const resourceId = WatchfaceReplace.idOf(target);
     const baseline = target.version;
     if (resourceId.length === 0 || baseline.length === 0) {
       throw new Error('目标表盘缺少资源 ID 或版本号（version 为空的槽不能替换，请先刷新列表）');
@@ -3439,8 +3496,9 @@ export class WatchLink {
   private checkPreList(tx: FaceTx, faces: WatchItem[]): string {
     let count = 0;
     let found: WatchItem | undefined = undefined;
+    const key = WatchfaceReplace.resourceKey(tx.state.id);
     for (const f of faces) {
-      if (WatchfaceReplace.resourceIdOf(f.identifier) === tx.state.id) {
+      if (WatchfaceReplace.resourceKey(WatchfaceReplace.idOf(f)) === key) {
         count++;
         found = f;
       }
@@ -3457,6 +3515,12 @@ export class WatchLink {
     if (found.version !== tx.state.baseline) {
       return '表盘版本已变化（' + tx.state.baseline + ' → ' + found.version + '），请刷新后重试';
     }
+    // 安卓 VersionPolicy.next：加一得到的新版本如果已经在表上，传上去只会得到歧义条目，直接停
+    for (const f of faces) {
+      if (WatchfaceReplace.resourceKey(WatchfaceReplace.idOf(f)) === key && f.version === tx.state.version) {
+        return '手表上已存在同 ID 的版本 ' + tx.state.version + '，无法再用它做替换，请刷新后重试';
+      }
+    }
     if (!WatchfaceReplace.isReplaceable(found)) {
       return '该表盘当前状态不允许替换：' + WatchfaceReplace.describe(found);
     }
@@ -3470,7 +3534,7 @@ export class WatchLink {
     const fileName = WatchfaceReplace.replacementFileName(tx.state.id, tx.state.version);
     this.onInstall(0, '正在申请替换表盘槽…');
     L.i('REPLACE TX 27/03 file=' + fileName);
-    this.sendFaceOp(fileName, 1);
+    this.sendFaceOpFile(fileName, 1);
   }
 
   private handleFaceOperation(t: Tlv): void {
@@ -3495,10 +3559,11 @@ export class WatchLink {
         this.faceOpRetry++;
         this.onState('手表表盘服务正忙，正在重试…');
         const op2 = this.faceOp;
-        const nm = this.faceOpName;
+        const id2 = this.faceOpId;
+        const ver2 = this.faceOpVer;
         setTimeout(() => {
-          if (this.connected) {
-            this.sendFaceOp(nm, op2);
+          if (this.connected && id2.length > 0) {
+            this.sendFaceOp(id2, ver2, op2);
           }
         }, 800);
         return;
@@ -3584,7 +3649,7 @@ export class WatchLink {
         this.faceOp = 1;
         this.faceOpName = name;
         this.faceOpRetry = 0;
-        this.sendFaceOp(name, 1);
+        this.sendFaceOpFile(name, 1);
         return;
       }
       this.faceOp = 0;
@@ -3608,7 +3673,7 @@ export class WatchLink {
     if (action === ReplaceAction.ACTIVATE) {
       this.onInstall(100, '手表要求后置确认…');
       const pf = WatchfaceReplace.replacementFileName(tx.state.id, tx.state.version);
-      this.sendFaceOp(pf, 1);
+      this.sendFaceOpFile(pf, 1);
     }
   }
 

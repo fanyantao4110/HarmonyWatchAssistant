@@ -1,11 +1,17 @@
 import { WatchItem } from '../common/Models';
 
 /**
- * 表盘「替换法」安装的纯逻辑（移植自安卓版 WatchfaceReplace.java）。
+ * 表盘「替换法」安装的纯逻辑（移植自安卓版腕镜 WristMirror 的 WatchfaceReplace /
+ * ReplacementState / FacePolicy / Wire，对齐到上游 1.2.3）。
  *
  * 鸿蒙 6.0.0.32 起，普通「新增表盘」会被固件按服务器授权/绑定/摘要校验拦掉，
  * 因此改为挑一个手表上已登记、允许改动的普通表盘槽，用同一资源 ID + 版本号 +1
  * 发 0x27/0x03(tag3=1) 申请「新版本替换」；只有设备回 need=1 才传文件。
+ *
+ * 上游 1.2.1 / 1.2.2 给列表判定加的三条，这里一并跟进：
+ *   长编号（tag3 > 32 字节）只能启用，不能替换 / 删除；
+ *   明确回空 version 的行没有替换基线（可删除，但要真读到版本才让替换）；
+ *   同一资源 ID 出现多次时只锁这一行，不把整份列表判成只读。
  */
 
 /** 0x27/0x02 tag5 的 type 位定义 */
@@ -20,6 +26,13 @@ const TYPE_KALEIDOSCOPE = 0x80;
 
 const KNOWN_RAW_BITS = 0xff;
 const INELIGIBLE_BITS = TYPE_PRESET | TYPE_VIDEO | TYPE_PHOTO | TYPE_TRIAL | TYPE_KALEIDOSCOPE;
+/** 0x27/0x02 tag7 的业务枚举上限：1 视频 2 相册 3 万花筒 4 穿戴 5 贴纸（FacePolicy.EXPAND_*） */
+const EXPAND_STICKER = 5;
+
+/** 对应安卓 Wire.MAX_TEXT_BYTES / MAX_EXTENDED_LIST_ID_BYTES / Core.resource 的版本上限 */
+const MAX_TEXT_BYTES = 32;
+const MAX_EXTENDED_ID_BYTES = 128;
+const MAX_VERSION_BYTES = 10;
 
 const OPERATION_OK = 0;
 const OPERATION_OK_ALT = 100000;
@@ -178,11 +191,21 @@ export class FaceReplaceState {
   /** 新列表到达：核对同一 ID 的新版本是否真的出现 */
   onList(faces: WatchItem[], fresh: boolean): void {
     this.listed = false;
+    // 安卓 ReplacementState.list()：按归一化 ID 比较，且该 ID 必须**恰好出现一次**，
+    // 否则这份列表不能证明替换生效（重复槽位无从判断改的是哪一块）。
+    const key = WatchfaceReplace.resourceKey(this.id);
+    let count = 0;
     for (const f of faces) {
-      if (WatchfaceReplace.resourceIdOf(f.identifier) === this.id && f.version === this.version) {
-        this.listed = true;
-        break;
+      if (WatchfaceReplace.resourceKey(WatchfaceReplace.idOf(f)) !== key) {
+        continue;
       }
+      count++;
+      if (f.version === this.version) {
+        this.listed = true;
+      }
+    }
+    if (count !== 1) {
+      this.listed = false;
     }
     if (this.terminal()) {
       return;
@@ -270,6 +293,9 @@ export class WatchfaceReplace {
     if (item.type !== 2) {
       return '';
     }
+    if (item.extId) {
+      return '长编号表盘';
+    }
     if (item.rejected) {
       return '预置表盘';
     }
@@ -299,9 +325,13 @@ export class WatchfaceReplace {
     return '普通表盘';
   }
 
-  /** 严格模式：对齐原版 FacePolicy.eligible */
+  /** 严格模式：对齐原版 FacePolicy.eligible（1.2.2 起 = 普通可写类型 + validResource） */
   static isReplaceable(item: WatchItem): boolean {
     if (item.type !== 2) {
+      return false;
+    }
+    // 1.2.1 / 1.2.2 新增的三类：长编号只允许启用、空版本没有替换基线、重复 ID 定不了目标
+    if (item.extId || item.emptyVer || item.ambiguous) {
       return false;
     }
     // 本表固件不标预置位，被拒过的槽一律按「受保护」处理
@@ -322,12 +352,71 @@ export class WatchfaceReplace {
       return false;
     }
     const expand = item.expandType;
-    return expand === -1 || expand === 0;
+    if (!(expand === -1 || expand === 0)) {
+      return false;
+    }
+    return WatchfaceReplace.validResource(WatchfaceReplace.idOf(item), item.version);
+  }
+
+  /** 对应安卓 Core.resource()：资源 ID 1~11 位数字，版本 1~4 段十进制、总长不超过 10 */
+  static validResource(id: string, version: string): boolean {
+    if (!/^[0-9]{1,11}$/.test(id)) {
+      return false;
+    }
+    return version.length > 0 && version.length <= MAX_VERSION_BYTES &&
+      /^[0-9]+(\.[0-9]+){1,3}$/.test(version);
+  }
+
+  /**
+   * 列表行的资源 ID：优先用解析时原样存下的 tag3（长编号里可能含下划线，
+   * 从 identifier 反推会被第一个下划线截断）。
+   */
+  static idOf(item: WatchItem): string {
+    return item.resId.length > 0 ? item.resId : WatchfaceReplace.resourceIdOf(item.identifier);
+  }
+
+  /** 对应安卓 Wire.resourceIdKey()：纯数字 ID 去前导零后再比较，仅用于冲突判定，不改写要发送的 ID */
+  static resourceKey(id: string): string {
+    if (!/^[0-9]{1,32}$/.test(id)) {
+      return id;
+    }
+    const s = id.replace(/^0+(?!$)/, '');
+    return s.length === 0 ? '0' : s;
+  }
+
+  /**
+   * 对应安卓 Wire.extendedListId()：只在「编号超 32 字节、≤128 字节、纯 ASCII 且含字母、
+   * type 恰为 0x09、expand 缺省或 0、带合法版本」时认定长编号行。宁可当普通行读不到，
+   * 也不猜测编号含义。
+   */
+  static extendedId(idLen: number, id: string, rawType: number, expand: number, version: string): boolean {
+    if (idLen <= MAX_TEXT_BYTES || idLen > MAX_EXTENDED_ID_BYTES) {
+      return false;
+    }
+    if (version.length === 0 || rawType !== (TYPE_CURRENT | TYPE_EDITABLE)) {
+      return false;
+    }
+    if (!(expand === -1 || expand === 0)) {
+      return false;
+    }
+    return /^[A-Za-z0-9._:/+=@-]+$/.test(id) && /[A-Za-z]/.test(id);
   }
 
   static describe(item: WatchItem | undefined): string {
     if (item === undefined) {
       return '无效';
+    }
+    if (item.extId) {
+      return '长编号表盘（编号超过常规资源 ID 长度），只能启用，不能替换或删除';
+    }
+    if (item.ambiguous) {
+      return '手表列表里这个资源 ID 出现了多次，无法确定操作目标，请刷新后重试';
+    }
+    if (item.emptyVer || item.version.length === 0) {
+      return '手表未提供原版本，暂不能替换。刷新后若读到实际版本，可再操作';
+    }
+    if (!WatchfaceReplace.validResource(WatchfaceReplace.idOf(item), item.version)) {
+      return '资源 ID 或版本号不符合固件要求（ID 1~11 位数字，版本为 1~4 段十进制）';
     }
     if (item.rejected) {
       return '固件拒绝改写这块表盘槽（实测 100014 / need=0），是出厂预置表盘，不可选';
@@ -361,7 +450,7 @@ export class WatchfaceReplace {
     return '普通表盘，可替换';
   }
 
-  /** 只把 baseline 的最后一个十进制字段加一，保留前导零，不进位 */
+  /** 只把 baseline 的最后一个十进制字段加一，保留前导零，不进位（对应安卓 VersionPolicy.incrementTail） */
   static nextVersion(baseline: string): string {
     if (baseline.length === 0) {
       return '';
@@ -380,11 +469,16 @@ export class WatchfaceReplace {
       }
       if (c < '9') {
         digits[i] = String.fromCharCode(c.charCodeAt(0) + 1);
-        return prefix + digits.join('');
+        return WatchfaceReplace.fitVersion(prefix + digits.join(''));
       }
       digits[i] = '0';
     }
-    return prefix + '1' + digits.join('');
+    return WatchfaceReplace.fitVersion(prefix + '1' + digits.join(''));
+  }
+
+  /** 对应安卓 VERSION_INCREMENT_OVERFLOW：加一后超过 10 字符就不算可用版本 */
+  private static fitVersion(v: string): string {
+    return v.length > MAX_VERSION_BYTES ? '' : v;
   }
 
   /** 替换用的传输文件名：资源ID_新版本 */
@@ -401,9 +495,20 @@ export class WatchfaceReplace {
     return i <= 0 ? identifier : identifier.substring(0, i);
   }
 
+  /** 对应安卓 TlvView.Face.diagnosticId()：日志里不输出长编号原文 */
+  static diagnosticId(item: WatchItem): string {
+    const id = WatchfaceReplace.idOf(item);
+    return item.extId ? ('<extended-id:' + id.length + '>') : id;
+  }
+
   /** 手表服务忙：安卓会重试一次、再重连一次（isRecoverableWatchBusyResult） */
   static busyCode(code: number): boolean {
     return code === 100004 || code === 10004 || code === 140004;
+  }
+
+  /** 1.2.0 新增：安卓 DeviceRefusal.limited —— 100004/140004 在文件登记阶段是「数量已达上限」 */
+  static limitedCode(code: number): boolean {
+    return code === 100004 || code === 140004;
   }
 
   /** 该表盘已存在（预置/已传过）：安卓不报错，而是直接激活已存在的那一个 */
@@ -411,13 +516,17 @@ export class WatchfaceReplace {
     return code === 100008 || code === 140008;
   }
 
-  /** 固件错误码 → 人话，对应安卓 uploadErrorMessage + 本工程实测 */
+  /** 固件错误码 → 人话，对应安卓 uploadErrorMessage + OperationFailureText + 本工程实测 */
   static errorText(code: number): string {
-    if (WatchfaceReplace.busyCode(code)) {
-      return '手表表盘服务正忙（' + code + '），请稍等后刷新重试，或先删掉一个旧表盘';
-    }
     if (WatchfaceReplace.existsCode(code)) {
       return '该表盘在手表上已存在（' + code + '），改为直接启用它';
+    }
+    if (WatchfaceReplace.limitedCode(code)) {
+      return '手表表盘/文件数量已达上限（' + code + '）：先在手表上删掉一个不用的表盘，' +
+        '或清理手表里的音乐，再刷新列表重试';
+    }
+    if (WatchfaceReplace.busyCode(code)) {
+      return '手表表盘服务正忙（' + code + '），请稍等后刷新重试，或先删掉一个旧表盘';
     }
     if (code === 140009) {
       return '手表存储空间不足（140009）';
@@ -429,5 +538,177 @@ export class WatchfaceReplace {
       return '手表拒绝该请求（' + code + '）';
     }
     return '手表返回错误码 ' + code;
+  }
+
+  /**
+   * 对应安卓 FacePolicy.canActivate：「启用已安装资源」和「覆盖 / 删除」是两套资格。
+   * 已知 0xff 位 + 有效资源（或明确回空的版本）+ expand 在 0..5 即可启用；
+   * 预置、试用、视频、相册这类特殊表盘同样能走原 ID/原版本的 op1。
+   * 长编号只认「type 恰为 当前+可编辑、expand 缺省 0」这一种标记。
+   */
+  static canActivate(item: WatchItem): boolean {
+    if (item.type !== 2) {
+      return false;
+    }
+    const t = item.rawType;
+    const expand = item.expandType;
+    if (item.extId) {
+      return t >= 0 && (t & ~TYPE_CURRENT) === TYPE_EDITABLE && (expand === -1 || expand === 0);
+    }
+    if (t < 0) {
+      return false;
+    }
+    if ((t & ~KNOWN_RAW_BITS) !== 0) {
+      return false;
+    }
+    if (!(WatchfaceReplace.validResource(WatchfaceReplace.idOf(item), item.version) ||
+      WatchfaceReplace.observedEmptyVersion(item))) {
+      return false;
+    }
+    const e = expand === -1 ? 0 : expand;
+    return e >= 0 && e <= EXPAND_STICKER;
+  }
+
+  /**
+   * 对应安卓 FacePolicy.canDelete：普通可写类型 + （有效资源 或 明确回空的版本）。
+   * 长编号和重复 ID 都不给删——前者不是常规资源 ID，后者定不了目标。
+   */
+  static canDelete(item: WatchItem): boolean {
+    if (item.type !== 2 || item.extId || item.ambiguous) {
+      return false;
+    }
+    if (!WatchfaceReplace.ordinaryWritableType(item)) {
+      return false;
+    }
+    return WatchfaceReplace.validResource(WatchfaceReplace.idOf(item), item.version) ||
+      WatchfaceReplace.observedEmptyVersion(item);
+  }
+
+  /** 对应安卓 FacePolicy.observedEmptyVersion：列表明确回了 0 长度的 version */
+  static observedEmptyVersion(item: WatchItem): boolean {
+    return item.emptyVer && !item.extId && item.version.length === 0 &&
+      /^[0-9]{1,11}$/.test(WatchfaceReplace.idOf(item));
+  }
+
+  /** 对应安卓 FacePolicy.ordinaryWritableType：无未知高位、带可删除位、不含特殊位、expand 为 0 */
+  private static ordinaryWritableType(item: WatchItem): boolean {
+    const t = item.rawType;
+    if (t < 0) {
+      return false;
+    }
+    if ((t & ~KNOWN_RAW_BITS) !== 0 || (t & TYPE_SUPPORT_DELETE) === 0) {
+      return false;
+    }
+    if ((t & INELIGIBLE_BITS) !== 0) {
+      return false;
+    }
+    const expand = item.expandType;
+    return expand === -1 || expand === 0;
+  }
+
+  /** 腕镜 overwriteReason 的 special 集合（本地 kind() 的取名口径 + 上游原文名一并兼容） */
+  private static specialKind(item: WatchItem): boolean {
+    const k = WatchfaceReplace.kind(item);
+    return k === '视频表盘' || k === '相册表盘' || k === '万花筒' || k === '万花筒表盘' ||
+      k === '穿戴表盘' || k === '趣味贴纸' || k === '长编号表盘';
+  }
+
+  /**
+   * 逐卡按钮的禁用原因，对应安卓 FaceCardPolicy.reason + overwriteReason。
+   * action 取 'replace' / 'enable' / 'delete'；返回空串表示这块表盘本身符合条件
+   * （连接、忙、列表未就绪这类全局条件由页面另算）。
+   */
+  static reason(item: WatchItem, action: string): string {
+    const label = action === 'replace' ? '替换' : (action === 'delete' ? '删除' : '启用');
+    if (item.type !== 2) {
+      return '这不是表盘';
+    }
+    if (action === 'enable') {
+      if (!WatchfaceReplace.canActivate(item)) {
+        return '该表盘的类型或资源信息不支持启用，请刷新后重试';
+      }
+      if (item.current) {
+        return '该表盘正在使用，无需重复启用';
+      }
+      return '';
+    }
+    if (item.ambiguous) {
+      return '手表列表里这个资源 ID 出现了多次，无法确定操作目标，请刷新后重试';
+    }
+    if (action === 'replace' && item.version.length === 0) {
+      return '手表未提供原版本，暂不能替换。刷新后若读到实际版本，可再操作';
+    }
+    if (action === 'replace' ? !WatchfaceReplace.isReplaceable(item) : !WatchfaceReplace.canDelete(item)) {
+      if (WatchfaceReplace.specialKind(item)) {
+        return WatchfaceReplace.canActivate(item)
+          ? (WatchfaceReplace.kind(item) + '仅支持启用，不支持' + label)
+          : (WatchfaceReplace.kind(item) + '不支持' + label + '；启用还需有效的已安装资源信息');
+      }
+      return '该类型表盘不支持' + label + '，仅可对符合条件的普通表盘执行此操作';
+    }
+    if (action === 'replace' && WatchfaceReplace.nextVersion(item.version).length === 0) {
+      return '这个表盘槽的版本号是「' + item.version + '」，加一后超过固件允许的 10 个字符，不能替换';
+    }
+    return '';
+  }
+
+  /** 对应安卓 DirectInstallTargetPolicy.VERSION：直装新表盘固定用 1.0.0 */
+  static readonly DIRECT_VERSION: string = '1.0.0';
+  /** 对应安卓 Core.MAX_MEMBER：单个载荷超过 128 MB 一律不传 */
+  static readonly MAX_MEMBER: number = 128 * 1024 * 1024;
+  /** 运动健康 17.0.8.320 会把首位 6~9 的 ID 归一化并标成会员免费表盘，所以本地 ID 固定在首位 2 */
+  private static readonly MIN_SAFE_ID: number = 200000000;
+  private static readonly MAX_SAFE_ID: number = 299999999;
+
+  /** 对应安卓 DirectInstallTargetPolicy.toSafeId：区间内原样保留，低于区间折入区间，超出返回空 */
+  static toSafeId(value: number): string {
+    const min = WatchfaceReplace.MIN_SAFE_ID;
+    const max = WatchfaceReplace.MAX_SAFE_ID;
+    if (value >= min && value <= max) {
+      return String(value);
+    }
+    if (value >= 1 && value < min) {
+      return String(min + (value - 1) % (max - min + 1));
+    }
+    return '';
+  }
+
+  /** 对应安卓 DirectInstallTargetPolicy.sameNumericId：去前导零后比数值 */
+  static sameNumericId(a: string, b: string): boolean {
+    const ka = WatchfaceReplace.resourceKey(a);
+    const kb = WatchfaceReplace.resourceKey(b);
+    return ka.length > 0 && ka === kb;
+  }
+
+  /**
+   * 对应安卓 DirectInstallTargetPolicy.allocate：随机取一个首位 2 的九位 ID，
+   * 避开手表上已占用的资源 ID（最多试 32 次，取不到返回空串让调用方报错）。
+   */
+  static allocateDirectId(occupied: string[]): string {
+    for (let i = 0; i < 32; i++) {
+      // 取样区间与接受区间一致（安卓 random.nextInt(MAX_SAFE_ID) + 1 → 1..299999999）
+      const raw = Math.floor(Math.random() * WatchfaceReplace.MAX_SAFE_ID) + 1;
+      const id = WatchfaceReplace.toSafeId(raw);
+      if (id.length === 0) {
+        continue;
+      }
+      let hit = false;
+      for (const o of occupied) {
+        if (WatchfaceReplace.sameNumericId(o, id)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        return id;
+      }
+    }
+    return '';
+  }
+
+  /** 直装新表盘的固件载荷名：分配的 ID + 固定版本 1.0.0 */
+  static directFileName(occupied: string[]): string {
+    const id = WatchfaceReplace.allocateDirectId(occupied);
+    return id.length === 0 ? '' : (id + '_' + WatchfaceReplace.DIRECT_VERSION);
   }
 }
