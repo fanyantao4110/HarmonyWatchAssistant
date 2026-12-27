@@ -138,7 +138,9 @@ HarmonyWatchAssistant/
 | `MainActivity` 三页 | `Index` + `StoreTab` / `DeviceTab` / `MeTab` | 应用库、设备、我的 |
 | `Api` / `AppItem` / `Adapter` | `Repo` / `Models.AppItem` / `StoreTab.appCard` | 目录 + 包列表、搜索、可下载/悬赏分段 |
 | `DetailActivity` | `DetailPage` | 80vp 图标、三项统计、分享/复制链接、适配 chips、截图横滑、介绍、版本表、悬赏弹窗 |
-| `AppManagerActivity` | `AppManagerPage` | 已安装列表、安装（直接/签名）、表盘直接传输/替换法、设为当前表盘、卸载 |
+| `AppManagerActivity` | `AppManagerPage`（`type===1`） | 已安装列表、安装（直接/签名）、卸载 |
+| `FacesScreen` / `FaceCardActions` | `AppManagerPage`（`type===2`，即「表盘管理」） | 整页复刻腕镜「表盘」tab：HWT 文件卡（预览图 + 名称/格式/大小/版本/屏幕 + 载荷类型选择 + 格式说明）、「选择 HWT」「刷新列表」「清除导入缓存」「直接安装」「替换安装」、操作状态卡、逐卡 替换 / 启用 / 删除；详见第五章第 6 节 |
+| `PayloadKinds` / `HwtSource` | `PayloadKinds` + `HapInspector.extractFace` | `bin` / `container` 两分与三分类文案（无 STRIPPED，见第六章） |
 | `PairActivity` | `PairPage` | 扫描列表（含系统已配对设备，见第八章「已配对反而搜不到」）、长按改华为账号、连接后返回 |
 | `HuaweiAuth` / `HuaweiIdActivity` | `HuaweiIdPage` | 内置 WebView（电脑版 UA）加载开发者控制台，自动从 Cookie `x-hd-grey` 提取 `agcTeamId-(\d+)`，取到后回到账号弹窗并回填 |
 | `DevicesActivity` | `DevicesPage` | 同步到 AGC 并申请 Profile、复制 UDID、删除记录 |
@@ -147,9 +149,10 @@ HarmonyWatchAssistant/
 | `NativeHuaweiWatchBackend` | `WatchLink` | 连接、鉴权、配对收尾、列表、安装、表盘替换 |
 | `HuaweiProtocol` | `Protocol` | 0x5A 帧头、CRC16(0x1021)、TLV、varint、分帧 |
 | `HuaweiAuthProtocol` | `HiAuth.HiChain` | 四步 JSON 握手、`hichain_return_key` |
+| `IsoAuth.checkPeerError` | `HiChain.errKey` | 对端显式报错识别：上游只认 `errorCode`，本工程额外认 `groupErrorMsg / errorMsg / errorInfo / failReason`，并区分最外层与 payload（见第五章第 2 节） |
 | `HuaweiCryptoSupport` | `Crypto` + `HiAuth` | 摘要、PIN 解密、HKDF、bonding secret、AES-GCM/CBC |
 | `HuaweiFileUploadProtocol` | `WatchLink.handleUpload` | 40/2 文件信息、40/3 hash、40/4 参数、40/5 分块、40/6 确认、40/7 结果 |
-| `WatchfaceReplace` | `WatchfaceReplace` + `FaceTx` | 替换法状态机（前置列表复核、need 校验、后置确认） |
+| `WatchfaceReplace` | `WatchfaceReplace` + `FaceTx` | 替换法状态机（前置列表复核、need 校验、后置确认）；槽位判定已对齐上游 1.2.3（归一化 ID + 恰好一次、长编号、空版本、重复 ID 单行锁定、`PayloadKinds` 只放行 BIN） |
 | `HuaweiInstallPackageInspector` | `HapInspector` | `.hwt` / `.app` / `app.bin` 识别与载荷提取 |
 | `Img` | 系统 `Image(url)` | 鸿蒙图片组件自带内存+磁盘缓存，无需自建 LRU |
 | `Dl` 悬赏 | `DetailPage.bounty` | 邮箱 `harmonywatchapp@163.com`、`0.1 元`、`mailto:` 拉起邮件（失败复制邮箱） |
@@ -200,6 +203,8 @@ HarmonyWatchAssistant/
   - 回包解析（`HiChain.parse`）不认字段时**不再只报一句「解析失败」**：`HiStep` 带 `reason`/`keys`，把 payload 的真实键名、`errorCode`、`errorMessage`、原文前 200 字符一并吐到「需要鉴权」提示和运行日志页头的 `HiChain：` 行，方便按固件差异适配；
   - 兼容三种已知形状差异：payload 被再包成 JSON 字符串、键直接挂在根上（无 payload 外层）、JSON 前后补 NUL/空白（`jsonSlice` 截第一个 `{` 到最后一个 `}`）；
   - 收尾应答只回 `returnCode`/`result`/`authResult` 而没有密文字段的固件，按第四步成功处理（此前一律落到「解析失败」）；
+  - **对端直接报错**（1.6）：`HiChain.errKey` 在 payload 和最外层两处扫 `groupErrorMsg / errorMsg / errorInfo / error / errorCode / failReason`，命中即 `HiStep.step = -1`、`errorCode` 取原值，不再当成「未识别的字段」。实测：手机装了官方「华为运动健康」时，手表对本工具的 op=2 第一步直接回 `{"groupErrorMsg":32896}`（`32896 = 0x8080`，固件没给可读原因，语义未证实，不臆造）；
+  - op=2 被这类错误拒绝时按「本地密钥已失效」处理：清 `Store.secret(addr)` + `secretKey/pinCode`，自动回到 1/44 重新协商配对（与 step1 token 不匹配的恢复同一条路）；op=1 仍被拒绝才弹提示，文案点明可能是运动健康独占设备组，建议先在运动健康里断开该手表，**并明确劝阻在手表上解除配对（会清数据）**；
   - `Tlv.parse` 增加 `cut` 标志，回包尾部有解不掉的剩余字节时在日志里明确写「TLV 尾部被截断（分帧没收全）」，与「字段名不同」区分开；
   - 发出去的握手 JSON 全文按 `hiChain tx …` 落 hilog（`hdc shell hilog | grep WL`），逐步结果累加进 `hiTrace`。
 - HiChain Lite：`digestSecret` ⊕ `sha256(hex(PIN))`，`alg==1` 时走 PBKDF2(hex(key), hex(nonce), 1000, 256bit)；
@@ -294,6 +299,7 @@ HarmonyWatchAssistant/
 
 1. 拉一次新鲜列表复核目标（版本必须未变、仍可替换），列表请求用 `39/2 {1=空, 6=2}`（普通列表是 `6=3`）；
 2. `39/3 { 1=资源ID, 2=新版本, 3=1 }` 申请替换，校验回包 `error=0` 且 `need=1`；
+   回包**缺 tag127 时按 0 处理**（本工程先这么改，上游 1.2.2 也把「缺 7F」默认成 0，只缺 `need` 才判失败）；
 3. 走 40 文件传输，载荷名 `资源ID_新版本`；
 4. 等 `39/5` 上报（type=2 还要补一次后置 `39/3 op=1`）+ 后置操作之后**自己拉的那份列表**出现新版本
    + 原生传输结果，全部满足才判定成功（对齐安卓 `onList(faces, generation, ownQuery)`）。
@@ -313,13 +319,72 @@ HarmonyWatchAssistant/
 列表副标题同时摊出原始 `type 0x..`，`face item ...` 逐条日志与安卓 `handleWatchfaceList` 对齐，
 便于继续收敛识别规则。
 
+**槽位判定对齐腕镜 1.2.1 / 1.2.2 / 1.2.3**（本轮从上游 1.1.0 基线跟到 1.2.3）：
+
+- 资源 ID 一律先归一化再比较（`WatchfaceReplace.resourceKey` = 安卓 `Wire.resourceIdKey`：
+  纯数字去前导零），发送时仍用原样 ID；前置列表与后置列表都要求该 ID **恰好出现一次**才认，
+  重复即判「无法确定目标」（安卓 `ReplacementState.list()` 的 `count!=1`）。
+- **长编号行**（`39/2` 里 tag3 超 32 字节、≤128 字节、纯 ASCII 且含字母、`type==0x09`、expand 缺省或 0）
+  按安卓 `Wire.extendedListId` 同样条件识别为「长编号表盘」：只允许启用，**不参与替换 / 删除**，
+  也不再拿它去 `39/6` 问表盘名，日志里只打 `<extended-id:N>` 不打原文。
+- **空版本行**（tag4 存在但长度为 0）保留空值不填默认，替换直接拒绝并提示
+  「手表未提供原版本，暂不能替换」——上游 1.2.2 的口径是删除可以、替换必须有真实原版本。
+- **重复 ID 只锁对应那一行**（`WatchItem.ambiguous`），不再因为个别歧义行把整份列表判成只读。
+- 版本形状补上安卓 `Core.resource` / `VersionPolicy` 的约束：资源 ID 1~11 位数字，
+  版本为 1~4 段十进制且 ≤10 字符；加一后超过 10 字符视为溢出、不当可用版本（`VERSION_INCREMENT_OVERFLOW`）。
+- 前置列表复核新增一条安卓 `VersionPolicy.next` 的检查：加一得到的**新版本已经在表上**时直接停，
+  不传文件（传上去只会得到同 ID 两条歧义条目）。
+- 载荷形态按安卓 `PayloadKinds` 分成 `bin` / `container`：替换法只放行 `bin`
+  （安卓 `PayloadKinds.replacementAllowed` 的口径），全能模式的 XML 资源容器在 `Installer.installFaceReplace` 里就拒掉，
+  不再白跑一次事务。
+- `100004/140004` 的提示改成安卓 `OperationFailureText` 的口径：**表盘/文件数量已达上限**
+  （先删一个表盘或清音乐），`10004` 仍按「表盘服务忙」走 800ms 重发一次。
+
 ### 6.1 0x28 注册被拒的恢复（对齐安卓）
 
 - `100008/140008`（表盘已存在）：不报错，改发 `39/3 op=1` 直接启用已有那份
   （安卓 `activateExistingWatchfaceUpload`）；
-- `100004/10004/140004`（表盘服务忙）：等 800ms 原样重发一次再判失败（安卓 `recoverAfter100004`）；
+- `100004/10004/140004`：先等 800ms 原样重发一次再判失败（安卓 `recoverAfter100004`）；
+  其中 `100004/140004` 的失败文案按 `DeviceRefusal.limited` 报「数量已达上限」，`10004` 报「服务忙」；
 - 替换事务里 0x28 传完只是事务的一半，必须静默回收 Promise/兜底定时器
   （`endUploadQuiet`），否则 120s 后会冒一句"手表长时间没有响应"把在等上报的事务判死。
+
+### 6.2 表盘管理页＝腕镜「表盘」tab 的整页复刻
+
+「表盘管理」（`AppManagerPage` 的 `type===2` 分支）不再是一个列表页加菜单，
+而是把上游 `ui/FacesScreen.kt` 的控件与顺序原样搬过来；应用管理（`type===1`）保持原样。
+
+- 顺序与按钮位置：`HWT 文件`卡（可展开：预览图 + 名称/格式/大小/版本/屏幕 + 载荷类型选择 + `formatNote` 说明）
+  → 一行两枚「选择 HWT」「刷新列表」→ 整宽「清除导入缓存」→「安装方式」标题 + 一行两枚「直接安装」「替换安装」
+  → `操作状态`卡 → 段落标题（`全部表盘（N）` / `已读取的表盘（N）` / `表盘列表`）→ 表盘卡片；
+  空列表时按安卓 `EmptyCard` 给「正在读取表盘 / 没有读到信息完整的表盘 / 尚未读取到表盘」三态文案。
+- 闸门文案取自 `FaceCardPolicy`：`busy`「操作进行中，请保持连接并等待。」、`disconnected`
+  「请先前往设备页连接手表」、`refreshing`、`expired`「请刷新表盘列表」、`source`「请先选择 HWT 文件」。
+- 每张表盘卡展开后是三枚等宽胶囊 `⟳替换 / ✓启用 / ✕删除`（禁用时 `opacity 0.38` 但**仍可点开原因**），
+  原因文案来自 `WatchfaceReplace.reason(item, action)`（对应 `FaceCardPolicy.reason` + `overwriteReason`），
+  三类资格分别走 `isReplaceable` / `canActivate` / `canDelete`（对应 `eligible` / `canActivate` / `canDelete`）。
+- 「替换安装」和上游一样**只是引导**：统计可替换槽、滚到第一张表盘卡、给 `FacePageGuideButton` 的提示，
+  真正的目标选择仍走逐卡「替换」。
+- 「直接安装」的载荷名不再裸随机：按安卓 `DirectInstallTargetPolicy` 固定在**首位 2 的九位 ID**
+  （200000000~299999999，避开运动健康 17.0.8.320 把首位 6~9 归一化成会员免费表盘的区间），
+  取 32 次避开 `WatchLink.faces` 已占用的资源 ID（`resourceKey` 归一化后比较），版本固定 `1.0.0`，
+  单载荷超 128 MB（`Core.MAX_MEMBER`）直接拒。
+- 直装载荷可在文件卡里选 `BIN 格式` / `XML 格式`（`HapInspector.chooseKind`）；
+  默认选 **BIN**，与上游 `preferred`（容器优先）刻意不同——本工程主力机型是 GT / FIT 与 WATCH 省电模式。
+- 预览图按安卓 `HwtSource.extractPreview` 的固定候选名 + 图片头 + 2 MB 上限抽取（`preview.image`），只展示不参与传输。
+- 删除前先重新读一份列表再弹确认（对应 `prepareDeletion`）：新列表里该行消失、版本变化、
+  或该 ID 出现多次，都拒绝这次删除；等待上限 6 秒。
+- 标题栏菜单换成上游「疑难解答」里的表盘条目（`TroubleshootingContent` 的表盘部分，以弹窗呈现）。
+- 1.6 修掉按钮溢出：`pill` 增加 `span` 权重参数（`Row` 里 `layoutWeight` 优先于 `width('100%')`，
+  此前两枚按钮都想占满整行，第二枚被挤出卡片右边界）、文本 `maxLines(1)` + 省略号；
+  `capsule` 同样补 `layoutWeight(1)`，三枚胶囊按上游 `weight(1f)` 等分一行，标签超长时省略。
+- **`pill` / `capsule` / `valueRow` / `sectionHeading` 必须按引用传参**（单个参数 + 调用处直接写对象字面量，
+  参数类型 `PillSpec` / `CapSpec` / `RowSpec` / `HeadSpec`）。ArkUI 的 `@Builder` 只有这一种形式会随状态变量刷新，
+  多参数按值传递会把首次构建时的文案和禁用态永久冻在界面上：表盘页表现为「刷新列表」一直写「正在刷新」、
+  安装按钮一直是灰的但点击有效（闸门是在点击当下重算的）。改这些片段时不要把参数拆回多个。
+- 配套的协议侧修正：`WatchLink.sendFaceOp` 改为**直接下发列表观察到的 tag1/tag2 原值**
+  （忙重试时复用 `faceOpId`/`faceOpVer`），不再从 `资源ID_版本` 拼出来的文件名按首个下划线反拆——
+  长编号里带下划线，旧写法会把 ID 截断；文件名形式的调用（直装、替换事务）走 `sendFaceOpFile`。
 
 ### 7. 签名
 
@@ -413,6 +478,13 @@ HarmonyWatchAssistant/
 9. **底部 tab 写死强效材质**：官方推荐低算力机型用 `ADAPTIVE` 自适应以免卡顿发热，这里按需求固定 `IMMERSIVE + EXQUISITE`——低端机上可能更吃 GPU，且用户「设置 → 桌面和个性化 → 沉浸光感」选弱档时最终观感仍会被系统收敛；不支持沉浸材质的设备设了不报错也不生效。
 10. **新型号（WATCH GT 6 等）握手回包字段仍未按老键名适配**：老表走完整 HiChain 四步正常；GT 6 曾经报过 1/40 回包「解析失败」，说明它没按 `isoSalt/returnCodeMac/encAuthToken` 这套键名应答，但在最新一份导出日志的会话里握手是正常走完的（`HiChain 握手完成 op=2`，全程 0 条 W/E、无坏帧 / CRC 丢弃），所以这条降级为「未复现、保留观测」。当前版本已把回包的键名、`errorCode`、原文前缀显示到运行日志页头的 `HiChain：` 行，并且「我的 → 运行日志」会把 1/40 回包 tag1 里的 JSON **原文完整**记下来（含 TLV 全标签树与完整 hex，可一键导出 txt），拿到真实形状后再补映射；在此之前不要凭猜测改握手报文。
 11. **GT 6 装完又回滚已定位，UDID 改为候选列表取法**。安卓 `buildUid(序列号, 配对地址)` 用的配对地址 `E0:77:26:CF:B8:22` **就在手表自己的回包里**——`1/51`（securityNegotiation 应答）的 **tag9**，带一个尾部 `0x00`；旧代码只读 1/51 的 tag1/2/127，把它整包丢掉了，才退到 1/7 tag34（`E0:78:26:CF:B8:22`，第 2 字节偏 1）和鸿蒙连接地址（`64:DE:E0:6B:BA:0C`）这两个错值。另外 `55/1`（`com.tencent.wechatrtos` / `hw.unitedevice.wechatDevice` 的解密回包）tag131 → tag7 的 JSON 里有 `{"productId":8240,"deviceSn":"F758D8CB…9117F6AE"}`，等于设备亲口把原版 UDID 报了出来。已确认 `sha256("5RJTQ25C23003450" + "E07726CFB822") == deviceSn`。现在按第五章第 5 节的 rank 表取值（`deviceSn` > `sha256(SN+1/51 tag9)` > 握手值 > `sha256(SN+tag34)` > `sha256(SN+连接地址)` > 本地记录），1.4 里加过的候选地址反查 / 差值规律学习 / 设备管理手工填 MAC·UDID 仍然全部撤销，**不加任何需要向华为申请的接口**。待真机验证：拿这版连一次 GT 6，看运行日志页头 `UDID 来源：` 是否为 `sha256(SN+1/51 tag9)` 或 `55/1 deviceSn`、`手表真实地址（1/51 tag9）：` 是否为 `E0:77:26:CF:B8:22`，再用这个值签 Profile 试装。1/7 里确认没有那个地址：tag34 只有 `E0:78:26:CF:B8:22`，tag35 是两段 16 字节 Base64，tag42 是 `TQ00-5RJ-025C23-003450`。此前加的「传完自动回查列表并报安装被回滚」已按要求移除，只保留 `42/2` 播报记录。
+12. **装了官方「华为运动健康」时可能连不上，恢复路径待真机确认**：FIT 2 那份导出日志里 SPP 与 `1/51` 协商都正常
+    （`sppConnect ok try=1 secure=true`），但手表对本工具 HiChain op=2 的第一步直接回 `{"groupErrorMsg":32896}`，
+    不带任何握手字段。1.6 已把这类对端错误识别出来并按「本地密钥已失效」处理——清掉存的密钥、自动回到 1/44 重新配对，
+    重新配对仍被拒才提示先在运动健康里断开该手表（**不要解除配对，那会清空手表数据**）。
+    但 `32896 = 0x8080` 没有可查证的公开定义，「运动健康独占设备组导致组凭据失效」只是与现象吻合的推测，
+    重新配对能否成功也还没在装有运动健康的机器上验证过；在此之前不要凭猜测改握手报文
+    （不加 `groupId`、不换 `serviceType`、不改 `operationCode`）。
 
 ---
 
@@ -712,4 +784,138 @@ HarmonyWatchAssistant-1.5.1-unsigned.app 1559943 B（sha256 9dc415b50ef58da0…d
 tag `v1.5.1`（annotated，对象 `c6f4bf26`，指 `81f6fd2`）+ Release「鸿蒙手表助手 1.5.1（未签名包）」
 https://github.com/fanyantao4110/HarmonyWatchAssistant/releases/tag/v1.5.1 ，已标 Latest；
 资产 hap 与 `.app.zip`（外层 zip 自身 sha256 4f16850e8b0cee28…38225f312，GitHub digest 与本地一致），`v1.5.0` 保持原样不动。
+
+替换法对齐腕镜 1.2.3（用户反馈：移植基线是上游 1.1.0，上游已到 1.2.3）：
+上游仓库 `Escosis/WristMirror`（Android，包名 `io.github.escosis.hwtfaceswap`），本地克隆
+`/data/upstream/wristmirror`，比对区间 `v1.1.0..HEAD`（HEAD=`ca4f438`，1.2.3 线，最新 tag 只到 `v1.2.3-preview`）。
+落在替换法上的四条改动，全部跟进本工程：
+
+1) `service/WatchfaceReplace.ets`：新增 `resourceKey`（安卓 `Wire.resourceIdKey`，纯数字去前导零，
+   只用于冲突判定不改写发送值）、`idOf`（优先用解析时原样存下的 tag3）、`validResource`
+   （安卓 `Core.resource`：ID 1~11 位数字、版本 1~4 段十进制且 ≤10 字符）、`extendedId`
+   （安卓 `Wire.extendedListId` 同条件）、`diagnosticId`（日志不打长编号原文）、`limitedCode`；
+   `isReplaceable` 补 `extId || emptyVer || ambiguous` 三条否决并末尾过 `validResource`；
+   `describe` 按上游文案给出「长编号表盘只能启用」「手表未提供原版本，暂不能替换」「资源 ID 重复」三类原因；
+   `nextVersion` 加一后超 10 字符返回空（安卓 `VERSION_INCREMENT_OVERFLOW`）；
+   `FaceReplaceState.onList` 改成按归一化 key 计数、`count!=1` 不算 listed（安卓 `ReplacementState.list`）；
+   `errorText` 里 `100004/140004` 换成「表盘/文件数量已达上限」口径（安卓 `OperationFailureText`）。
+2) `common/Models.ets`：`WatchItem` 加 `resId` / `extId` / `emptyVer` / `ambiguous` 四个字段。
+3) `service/WatchLink.ets`：`handleFaceList` 预扫一遍 tag3 统计归一化 ID 出现次数（重复只锁对应行，
+   不再整表只读），逐行按 `extendedListId` / 空版本条件打标，`face item` 日志补 `ext/emptyVer/ambiguous`；
+   `requestFaceNames` 跳过长编号行；`checkPreList` 改用 `resourceKey`+`idOf` 比较，并新增
+   「加一得到的新版本已在表上」即停的 `VersionPolicy.next` 检查；`startFaceReplace` 取 ID 改走 `idOf`。
+4) `service/HapInspector.ets` + `service/Installer.ets` + `pages/AppManagerPage.ets`：
+   `FacePack.kind` 按安卓 `PayloadKinds` 分 `bin` / `container`（内层取不到 watchface.bin 且是 ZIP 容器即 XML 格式），
+   `installFaceReplace` 在非 bin 时直接拒（`replacementAllowed` 只放行 bin），入口文案与「无可替换槽」提示同步。
+
+上游另有一批与替换法无关的 1.2.x 变更，当时**未**跟进：旧式 Lite 认证明文服务表/产品信息回包、
+BLE 分阶段诊断与有限次自动重连、疑难解答独立页、HistoryOperationSheet 操作历史、
+按设备记忆分辨率与 HWT 目录、Introduction 全局门禁、STRIPPED 派生载荷（无 ZIP 写入能力，做不出来）。
+其中「直装资源 ID 固定在首位 2 的九位区间避让已占用 ID」与「WATCH 全能模式 XML 容器直装」
+**已在下一轮补齐**，见下面 1.5.1-faces 的记录。
+逻辑改动用 tsc 编译后跑了 38 条断言（resourceKey / validResource / extendedId / nextVersion /
+isReplaceable / describe / onList 去重）全部通过。
+本轮当时**未能构建**：沙箱重置把 `/data/sdk`（DevEco command-line-tools，含 HMS / UIDesignKit 声明）整个清掉了，
+`/uploads` 里只剩工程源码包，公开地址取不到（`developer.huawei.com/consumer/cn/download/command-line-tools-for-hmos.zip` 回 403），
+所以 assembleHap / assembleApp / codelinter 与产物 sha256 在下一轮补做（见末尾）。
+```
+
+```
+表盘管理整页复刻腕镜「表盘」tab + 补齐 1.2.x 直装（用户要求：「表盘管理改成跟腕镜底部表盘 tab 一样的
+按钮位置什么的」「把腕镜关于表盘的所有功能都搬到我们这个工具里，就是表盘管理」）：
+
+1) `service/PayloadKinds.ets`（新增）：上游 `protocol/PayloadKinds.kt` 的可用子集——`bin` / `container`
+   两个常量 + `displayFormat` / `label` / `detail` / `formatNote` 四套固定文案。
+   没有 STRIPPED（`container_no_bin`）：本工程用 `zlib.decompressFile` 整体解包、无 ZIP 写入能力；
+   默认载荷选 BIN 而非上游 `preferred`（容器优先），因为主力机型是 GT / FIT 与 WATCH 省电模式。
+2) `pages/AppManagerPage.ets`：`type===2` 分支整页重写为上游 `ui/FacesScreen.kt` 的结构与按钮位置
+   （HWT 文件卡 → 选择 HWT / 刷新列表 → 清除导入缓存 → 安装方式：直接安装 / 替换安装 → 操作状态卡 →
+   段落标题 → 表盘卡片 → 空态卡），逐卡三枚等宽胶囊 替换 / 启用 / 删除（禁用 `opacity 0.38` 仍可点开原因），
+   闸门与确认文案取自 `FaceCardPolicy` / `WatchViewModel` 的 prompt；「替换安装」只做滚动引导；
+   删除前先重新读列表核验该行（对应 `prepareDeletion`，上限 6 秒）；标题栏菜单「说明」搬 `TroubleshootingContent`
+   的表盘条目；应用页（`type===1`）行为不变。
+3) `service/WatchfaceReplace.ets`：新增 `canActivate` / `canDelete` / `observedEmptyVersion` /
+   `ordinaryWritableType` / `reason(item, action)`（对齐 `FacePolicy` + `FaceCardPolicy.overwriteReason`），
+   以及 `DirectInstallTargetPolicy` 的 `toSafeId` / `sameNumericId` / `allocateDirectId` / `directFileName`
+   （首位 2 的九位 ID、取样区间 1..299999999、32 次避让已占用 ID、版本固定 `1.0.0`）、`DIRECT_VERSION` / `MAX_MEMBER`。
+4) `service/HapInspector.ets`：`FacePack` 扩 `fileName/sourceBytes/payloadBytes/screen/previewPath/kinds/
+   binPath/containerPath/dir`；`inspectInner` 探内层容器是否 ZIP、是否带 `watchface/` 资源树；
+   `extractPreview`（候选名 + 图片头 + 2 MB 上限）；`chooseKind` 切换直装载荷；`dropFaceCache` 递归删解包目录；
+   `extractFace(ctx, path, fileName)` 取不到可用载荷时**返回带 dir 的空 kinds pack**，让调用方能清缓存。
+5) `service/Installer.ets`：新增 `installFace`（直装：分配 ID → 40 传输 → 结论取 `onInstallDone`），
+   `installFaceReplace` 改收已解包的 `FacePack` 并固定用 `binPath`，非 BIN 载荷在入口就拒。
+6) `service/WatchLink.ets`：`sendFaceOp(name, version, op)` 直接下发列表观察到的 tag1/tag2 原值
+   （忙重试用 `faceOpId`/`faceOpVer` 原样复用），文件名形式的调用改走 `sendFaceOpFile`；
+   修掉长编号（含下划线）启用/删除时 ID 被首个下划线截断的问题。
+7) `common/Dir.ets`：新增 `remove(path)` 递归删目录——本 SDK 的 `fileIo` 没有 `rmSync`，
+   `rmdirSync` 只能删空目录，「清除导入缓存」否则删不掉解包出来的载荷文件。
+
+验证：`node /tmp/t/t.js` 38 条 + 新增 `node /tmp/t/t2.js` 75 条断言全部通过
+（`canActivate` / `canDelete` / `observedEmptyVersion` / `reason` 三动作文案 / `toSafeId` 区间折叠 /
+`allocateDirectId` 避让与确定性取样 / `limitedCode` 与 `errorText` 口径）。
+工具链恢复：重新下载 `commandline-tools-linux-x64-26.0.1.450.zip`（2950052161 B）解压到 `/data/sdk/command-line-tools`，
+`DEVECO_SDK_HOME=/data/sdk/command-line-tools/sdk`（HarmonyOS 26.0.1 Release，含 HMS ets 声明）。
+assembleHap / assembleApp 均 BUILD SUCCESSFUL（26.0.1.450 / hvigor 6.26.22）；
+codelinter 对改动的 8 个文件跑完，报告 `/data/lint.txt` 零缺陷。
+解包核对：`entry-default-unsigned.hap` 内 `ets/modules.abc` 1089664 B
+（sha256 595b28693d482ff6…0d6bef5823dcc），`PayloadKinds` / `sendFaceOpFile` / `allocateDirectId` /
+`observedEmptyVersion` / `direct_install` / `<extended-id:` 符号均已在产物里。
+产物 HarmonyWatchAssistant-1.5.1-faces-unsigned.hap 1720452 B（sha256 61a57c5dad2ec17f…04cf0e）、
+HarmonyWatchAssistant-1.5.1-faces-unsigned.app 1721838 B（sha256 17b90cd37151c5e0…a52b20）。
+`versionName` 仍是 1.5.1（未擅自改版本号，也未提交/发版）。
+真机待验：XML 容器直装、长编号启用、`validResource` 要求版本至少含一个点（GT 6 若回无点单段版本会让替换目标全灰）。
+```
+
+```
+1.6（用户要求三件事：「按钮挤出去了」「如果设备上安装了官方的运动健康，就无法连接手表」「弄完版本号改为 1.6」）：
+
+1) `pages/AppManagerPage.ets`：`pill` 增加 `span` 权重参数，同行按钮用 `layoutWeight` 平分
+   （ArkUI 在 Row/Column 内 `layoutWeight` 优先于 `width`；此前每枚按钮都 `width('100%')`，
+   同行第二枚被顶出卡片右边界——截图里「刷新列表」「替换安装」只剩一条边），文本加 `maxLines(1)` + 省略号；
+   `capsule` 补 `layoutWeight(1)`，表盘卡三枚胶囊按上游 `weight(1f)` 等分一行，标签同样省略。
+   「选择 HWT / 刷新列表」「直接安装 / 替换安装」传 span=1，「清除导入缓存」保持整行（span=0）。
+2) `service/HiAuth.ets`：新增 `HiChain.errKey()`，在 payload 与最外层两处扫
+   `groupErrorMsg / errorMsg / errorInfo / error / errorCode / failReason`，命中即 `HiStep.step=-1` 并带上原值，
+   不再落到「未识别的字段[…]」那条死路上。
+3) `service/WatchLink.ets`：`handleHiChain` 的拒绝分支改为——op=2 被这类错误拒绝时清 `Store.secret(addr)`
+   与内存里的 `secretKey/pinCode`，`requestPin()` 自动回到完整配对；op=1 仍被拒绝才提示
+   「可能是官方运动健康独占手表的设备组，先在运动健康里断开这台手表」，并明确劝阻解除配对（会清数据）。
+   依据日志 `wl-log-20261227-120242.txt`：两次连接（12:02:22 / 12:02:27）SPP 与 1/51 协商都正常
+   （`sppConnect ok try=1 secure=true`），手表对本工具 op=2 第一步直接回 `1(23) "{"groupErrorMsg":32896}"`，
+   随后的 `tx decrypt fail 15/3`、`37/1` 只是没有会话密钥的连带现象。
+   `32896 = 0x8080` 没有可查证的公开定义（检索两轮无果），**不臆造语义**，只按「设备组拒绝」处理。
+4) `AppScope/app.json5`：`versionCode` 151 → 160，`versionName` 1.5.1 → 1.6。
+5) 第二轮反馈（「安装那些按钮都是灰的。但是点击没问题。然后刷新表盘列表刷新成功了，但按钮还是显示正在刷新」）：
+   根因不是忙标志卡住，而是 **ArkUI `@Builder` 的按值传参不会随状态变量刷新**——官方文档与实测都只认
+   「单个参数 + 调用处直接写对象字面量」这一种按引用传递形式，两个及以上参数或传基础类型一律在调用时被固化
+   （见 [@Builder 装饰器文档](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-builder)）。
+   于是 `pill` / `capsule` / `valueRow` / `sectionHeading` 全被冻在**首次构建时**的文案与禁用态：
+   进页面时 `listBusy=true` → 「刷新列表」永远写「正在刷新」；首次构建时 `srcPack` 还没选 →
+   「清除导入缓存」「直接安装」「替换安装」永远灰着；而点击有效是因为 `onTap` 里的
+   `directInstall()` / `cardAction()` 在点击当下重新算了一遍闸门。
+   表盘卡里的三枚胶囊显示正常，正是因为 `faceCard` 挂在带 `tick` 的 `ForEach` key 上被整体重建过。
+   改法：新增 `PillSpec` / `CapSpec` / `RowSpec` / `HeadSpec` 四个参数类（照官方示例用 class + 字段默认值），
+   四个 `@Builder` 改成单参数，17 处调用点全部改成对象字面量传参（`valueRow` 8、`pill` 5、`capsule` 3、`sectionHeading` 1）。
+   同类隐患仍存在于 `MeTab.infoRow`、`DeviceTab.actionRow`、`DetailPage.stat/verRow`、`LogPage.action`
+   （都是多参数按值传递），本轮未动。
+
+验证：assembleHap / assembleApp 均 BUILD SUCCESSFUL（26.0.1.450 / hvigor 6.26.22）；
+codelinter 对改动的 9 个文件跑完，`/data/lint.txt` 零缺陷。
+解包核对：`entry-default-unsigned.hap` 内 `ets/modules.abc` 1104360 B
+（sha256 9175415faf759a33…77d39a22086e0e6c），新增的 `groupErrorMsg` / `在最外层，无 payload` /
+`group error on op=2` / `设备组可能被它独占` 与 `PillSpec` / `CapSpec` / `RowSpec` / `HeadSpec`、
+以及上一轮的 `PayloadKinds` / `sendFaceOpFile` / `allocateDirectId` /
+`observedEmptyVersion` / `direct_install` / `extended-id` 符号全部在位；
+`.app` 里 `entry-default.hap` 解出的 `modules.abc` 与直发 HAP 同哈希。
+产物 HarmonyWatchAssistant-1.6-unsigned.hap 1738318 B（sha256 b5124698656b4883…c87511b4f2db8a518）、
+HarmonyWatchAssistant-1.6-unsigned.app 1739702 B（sha256 56bdaad3c25b7fb9…ddc54c50c44164ad）。
+发版：`main` = `f6d8c5f`（两个提交：`6739b35` feat + `f6d8c5f` chore 版本号），
+tag `v1.6`（annotated，对象 `a81b4997`，指 `f6d8c5f`）+
+Release「鸿蒙手表助手 1.6（未签名包）」id `499390766`，已标 Latest，
+https://github.com/fanyantao4110/HarmonyWatchAssistant/releases/tag/v1.6 ；
+`.app` 因 GitHub Release 不收 `.app` 扩展名，沿用 1.5.1 的做法打包成
+`HarmonyWatchAssistant-1.6-unsigned.app.zip`（511560 B，sha256 20be5804c5f7a4b8…afe8552ced15cb），
+`.hap` 直接上传；两个资产在 GitHub 侧回读的 sha256 与本地一致。
+真机待验：装了官方运动健康后 op=2 被拒 → 能否靠 1/44 重新拿到 PIN 走完 op=1 握手；
+表盘页同行按钮与三枚胶囊在窄屏上不再溢出；选完 HWT、刷完列表后按钮的灰/蓝是否跟着变。
 ```
