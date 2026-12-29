@@ -66,26 +66,21 @@ export struct LogPage {
   }
 
   /** 先安静地落一份到应用沙箱，保存框弹不出来也不至于白干一场 */
-  private writeSandbox(name: string, text: string): string {
+  private async writeSandbox(name: string, text: string): Promise<string> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const dir = ctx.filesDir + '/logs';
     Dir.ensure(dir);
     const path = dir + '/' + name;
-    const f = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(f.fd, U.arr2buf(U.utf8(text)));
-    } finally {
-      fs.closeSync(f);
-    }
+    await this.writeLog(path, text, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     return path;
   }
 
-  private async writeUri(uri: string, text: string): Promise<void> {
-    const f = fs.openSync(uri, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+  private async writeLog(path: string, text: string, mode: number): Promise<void> {
+    const f: fs.File = await fs.open(path, mode);
     try {
-      fs.writeSync(f.fd, U.arr2buf(U.utf8(text)));
+      await fs.write(f.fd, U.arr2buf(U.utf8(text)));
     } finally {
-      fs.closeSync(f);
+      await fs.close(f);
     }
   }
 
@@ -98,7 +93,7 @@ export struct LogPage {
     const name = 'wl-log-' + L.stamp() + '.txt';
     let sandbox = '';
     try {
-      sandbox = this.writeSandbox(name, text);
+      sandbox = await this.writeSandbox(name, text);
       L.i('日志已写沙箱 ' + sandbox + '（' + text.length + ' 字符）');
     } catch (e) {
       L.w('日志写沙箱失败：' + (e as Error).message);
@@ -110,24 +105,24 @@ export struct LogPage {
       opt.newFileNames = [name];
       opt.fileSuffixChoices = ['文本文件|.txt'];
       const uris = await p.save(opt);
-      this.busy = false;
       if (uris.length === 0) {
         this.tip('已取消', '没选保存位置。日志已经在应用沙箱里：\n' + sandbox);
         return;
       }
-      await this.writeUri(uris[0], text);
+      await this.writeLog(uris[0], text, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       L.i('日志导出成功 ' + uris[0]);
       this.refresh();
       this.tip('已导出', name + '（' + (text.length / 1024).toFixed(1) + 'KB）\n\n沙箱备份：' + sandbox);
     } catch (e) {
       const err = e as BusinessError;
-      this.busy = false;
       L.w('日志导出失败 code=' + err.code + ' msg=' + err.message);
       this.tip('保存框没弹出来', '错误码 ' + err.code + '：' + err.message +
         '\n\n日志已经在应用沙箱里：\n' + sandbox + '\n可以用「复制」把全文拷走。', '复制全文', () => {
         this.copyAll();
       });
       this.refresh();
+    } finally {
+      this.busy = false;
     }
   }
 

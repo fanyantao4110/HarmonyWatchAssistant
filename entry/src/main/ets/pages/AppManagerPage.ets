@@ -92,6 +92,7 @@ export struct AppManagerPage {
   @State opActive: boolean = false;
   @State opFailed: boolean = false;
   private dlg: CustomDialogController | undefined = undefined;
+  @State copying: boolean = false;
   private cancelled: boolean = false;
   /** 删除前的重新核验：等新一份表盘列表回来再弹确认 */
   private pendingDelete: WatchItem | undefined = undefined;
@@ -202,7 +203,7 @@ export struct AppManagerPage {
 
   /** 模态/忙状态闸门，对应腕镜 FaceCardPolicy.modalReason 的本地等价 */
   private busyBlock(): string {
-    if (this.replacing || this.opActive) {
+    if (this.copying || this.replacing || this.opActive) {
       return '操作进行中，请保持连接并等待。';
     }
     if (!WatchLink.I.connected && !WatchLink.I.connecting) {
@@ -828,6 +829,9 @@ export struct AppManagerPage {
   }
 
   private chooseInstall(): void {
+    if (this.copying) {
+      return;
+    }
     const opts: ChoiceOption[] = [];
     opts.push(new ChoiceOption('直接安装', '仅支持已签名的 .hap', false));
     opts.push(new ChoiceOption('签名后再安装', '从 .app 里取出安装包并在线签名', false));
@@ -854,9 +858,17 @@ export struct AppManagerPage {
       base = base.substring(0, q);
     }
     const dst = ctx.cacheDir + '/local_' + Date.now() + (isFace ? '.hwt' : (direct ? '.hap' : '.app'));
-    const srcFd = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    fs.copyFileSync(srcFd.fd, dst);
-    fs.closeSync(srcFd);
+    this.copying = true;
+    try {
+      const srcFd: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+      try {
+        await fs.copyFile(srcFd.fd, dst);
+      } finally {
+        await fs.close(srcFd);
+      }
+    } finally {
+      this.copying = false;
+    }
     return [dst, base];
   }
 
